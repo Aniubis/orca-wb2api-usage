@@ -58,7 +58,7 @@ orca plugin install "C:\plugins\orca-wb2api-usage" --approve <fingerprint> --jso
 2. 点击它弹出浮窗，在底部的配置表单中填写：
    - **额度接口地址**：例如 `https://your-server.example.com/wb2api-usage`
    - **只读访问 Token**：你在服务端配置的 `WB2API_USAGE_TOKEN`
-3. 点击 **「保存并刷新」** 即可生效。你也可以在 Orca「设置 → 插件 → WB2API 使用量」中调整刷新间隔、百分比模式、浮窗主题（浅色/深色/跟随系统）与低额度阈值。
+3. 点击 **「保存并刷新」** 即可生效。浮窗默认在每次打开时根据 Orca 状态栏底色切换深浅配色，无法识别时跟随 Windows。你也可以在 Orca「设置 → 插件 → WB2API 使用量」中手动选择浅色、深色或跟随系统，并调整刷新间隔、百分比模式与低额度阈值。
 
 ### 服务端部署（`server/wb2api_usage_server.py`）
 
@@ -184,7 +184,7 @@ orca plugin install "C:\plugins\orca-wb2api-usage" --approve <fingerprint> --jso
 
 1. Click **`WB2API 未配置`** in Orca's bottom-left status bar.
 2. Enter your **Quota Endpoint URL** (e.g. `https://your-server.example.com/wb2api-usage`) and **Read-only Bearer Token**.
-3. Click **Save & Refresh** (`保存并刷新`). Additional options (refresh interval, display mode, Light/Dark/System popover theme, and warning threshold) are available in **Orca Settings → Plugins → WB2API 使用量**.
+3. Click **Save & Refresh** (`保存并刷新`). The popover checks Orca's status bar brightness each time it opens and falls back to the Windows theme if detection fails. **Orca Settings → Plugins → WB2API 使用量** also offers Light, Dark and System overrides, refresh interval, display mode and warning threshold.
 
 ### Server Setup (`server/wb2api_usage_server.py`)
 

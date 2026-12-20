@@ -1,7 +1,7 @@
 // Shared data types for WB2API Usage worker & native floating popup IPC.
 
 export type DisplayMode = 'remaining' | 'used'
-export type PopupTheme = 'light' | 'dark' | 'auto'
+export type PopupTheme = 'orca' | 'light' | 'dark' | 'auto'
 export type AccountHealthStatus = 'healthy' | 'cooldown' | 'disabled' | 'error' | 'unknown'
 
 export interface Wb2ApiAccountQuota {

@@ -15,6 +15,7 @@ if (-not (Test-Path $csc)) {
   /reference:"$wpf\PresentationCore.dll" `
   /reference:"$wpf\WindowsBase.dll" `
   /reference:"System.Xaml.dll" `
+  /reference:"System.Windows.Forms.dll" `
   /reference:"System.Web.Extensions.dll" `
   "$dir\Wb2ApiPopup.cs"
 

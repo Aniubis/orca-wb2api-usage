@@ -27,7 +27,7 @@ const STATUS_BAR_ITEM_ID = 'wb2api-quota'
 const DEFAULT_ENDPOINT = ''
 const DEFAULT_INTERVAL_SEC = 120
 const DEFAULT_DISPLAY_MODE: DisplayMode = 'remaining'
-const DEFAULT_POPUP_THEME: PopupTheme = 'light'
+const DEFAULT_POPUP_THEME: PopupTheme = 'orca'
 const DEFAULT_WARNING_THRESHOLD = 20
 const FETCH_TIMEOUT_MS = 10_000
 const STATUS_BAR_TOOLTIP_MAX = 250
@@ -413,7 +413,7 @@ async function readConfig(orca: OrcaWorkerApi): Promise<RuntimeConfig> {
   const refreshIntervalSec = Math.max(15, Math.min(3600, Math.round(intervalNum)))
   const displayMode: DisplayMode = modeRaw === 'used' ? 'used' : DEFAULT_DISPLAY_MODE
   const popupTheme: PopupTheme =
-    themeRaw === 'dark' || themeRaw === 'auto' ? themeRaw : DEFAULT_POPUP_THEME
+    themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'auto' ? themeRaw : DEFAULT_POPUP_THEME
   const warnNum = asNumber(warnRaw, DEFAULT_WARNING_THRESHOLD)
   const warningThresholdPercent = Math.max(1, Math.min(99, Math.round(warnNum)))
 

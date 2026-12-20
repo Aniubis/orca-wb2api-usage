@@ -70,11 +70,11 @@
       {
         "key": "popupTheme",
         "title": "浮窗主题 / Popover Theme",
-        "description": "点击状态栏弹出卡片的浅色/深色外观",
+        "description": "默认按 Orca 状态栏底色选择浮窗的浅色或深色外观",
         "type": "string",
-        "default": "light",
-        "enum": ["light", "dark", "auto"],
-        "enumLabels": ["浅色（Light）", "深色（Dark）", "跟随 Windows 系统（System）"]
+        "default": "orca",
+        "enum": ["orca", "light", "dark", "auto"],
+        "enumLabels": ["跟随 Orca", "浅色（Light）", "深色（Dark）", "跟随 Windows 系统（System）"]
       },
       {
         "key": "warningThresholdPercent",

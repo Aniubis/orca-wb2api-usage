@@ -40,6 +40,47 @@ namespace Wb2ApiPopup
         public static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+        [DllImport("user32.dll")]
+        private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+        [DllImport("gdi32.dll")]
+        private static extern uint GetPixel(IntPtr dc, int x, int y);
+
+        // Sample the status bar before the popup takes focus. A majority vote
+        // ignores occasional text, separators and icons in custom Orca themes.
+        public static bool? StatusBarIsDark(IntPtr hwnd, double scale)
+        {
+            RECT client;
+            if (hwnd == IntPtr.Zero || !GetClientRect(hwnd, out client)) return null;
+            int y = client.Bottom - (int)Math.Round(5 * scale);
+            if (y < 0 || client.Right < 20) return null;
+            var origin = new POINT();
+            if (!ClientToScreen(hwnd, ref origin)) return null;
+            IntPtr dc = GetDC(IntPtr.Zero);
+            if (dc == IntPtr.Zero) return null;
+            int votes = 0;
+            try
+            {
+                for (int i = 1; i <= 7; i++)
+                {
+                    uint rgb = GetPixel(dc, origin.X + client.Right * i / 8, origin.Y + y);
+                    if (rgb == 0xffffffff) continue;
+                    uint brightness = 299 * (rgb & 255) + 587 * ((rgb >> 8) & 255) + 114 * ((rgb >> 16) & 255);
+                    votes += brightness < 128000 ? 1 : -1;
+                }
+            }
+            finally { ReleaseDC(IntPtr.Zero, dc); }
+            if (votes == 0) return null;
+            return votes > 0;
+        }
+
+        [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("dwmapi.dll")]
@@ -179,6 +220,7 @@ namespace Wb2ApiPopup
         private bool _inlineNoticeIsError;
         private double _pinnedLeftDip = double.NaN;
         private double _pinnedBottomDip = double.NaN;
+        private Rect _hostWorkArea;
         private long _lastHideTick;
 
         private TextBox _endpointBox;
@@ -287,8 +329,11 @@ namespace Wb2ApiPopup
             };
         }
 
-        private static bool ResolveDark(string mode)
+        private bool? _orcaDark;
+
+        private bool ResolveDark(string mode)
         {
+            if (mode == "orca") return _orcaDark ?? ThemePalette.DetectSystemDark();
             if (mode == "dark") return true;
             if (mode == "auto") return ThemePalette.DetectSystemDark();
             return false;
@@ -452,16 +497,28 @@ namespace Wb2ApiPopup
                 dpiY = src.CompositionTarget.TransformToDevice.M22;
             }
 
-            var work = SystemParameters.WorkArea;
             IntPtr ownHwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
             IntPtr fg = NativeMethods.GetForegroundWindow();
             if (fg == ownHwnd && !double.IsNaN(_pinnedLeftDip))
             {
                 return;
             }
-            NativeMethods.RECT rect;
-            if (fg != ownHwnd && NativeMethods.TryGetVisibleWindowRect(fg, out rect))
+            NativeMethods.RECT rect = new NativeMethods.RECT();
+            bool hasHost = fg != ownHwnd && NativeMethods.TryGetVisibleWindowRect(fg, out rect);
+            var screen = hasHost
+                ? System.Windows.Forms.Screen.FromHandle(fg)
+                : System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            // Keep both the anchor and its bounds in the same WPF coordinate space.
+            var bounds = screen.WorkingArea;
+            _hostWorkArea = new Rect(bounds.Left / dpiX, bounds.Top / dpiY,
+                                     bounds.Width / dpiX, bounds.Height / dpiY);
+            if (hasHost)
             {
+                if (_themeMode == "orca")
+                {
+                    _orcaDark = NativeMethods.StatusBarIsDark(fg, dpiY);
+                    ApplyThemeIfChanged(_themeMode);
+                }
                 double winLeft = rect.Left / dpiX;
                 double winBottom = rect.Bottom / dpiY;
                 // _outerHost has 14px shadow padding: card left sits 8px inside Orca's left edge,
@@ -471,8 +528,8 @@ namespace Wb2ApiPopup
             }
             else
             {
-                _pinnedLeftDip = work.Left + 8 - 14;
-                _pinnedBottomDip = work.Bottom - 24 - 8 + 14;
+                _pinnedLeftDip = _hostWorkArea.Left + 8 - 14;
+                _pinnedBottomDip = _hostWorkArea.Bottom - 24 - 8 + 14;
             }
         }
 
@@ -555,7 +612,7 @@ namespace Wb2ApiPopup
 
         private void AnchorAboveStoredPoint()
         {
-            var work = SystemParameters.WorkArea;
+            var work = _hostWorkArea;
             double w = ActualWidth > 0 ? ActualWidth : 456;
             double h = ActualHeight > 0 ? ActualHeight : 230;
 
