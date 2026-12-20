@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""
+Standalone read-only WorkBuddy2API (wb2api) quota exporter for orca-wb2api-usage.
+
+- Zero third-party dependencies (Python 3.6+ standard library only)
+- Strictly read-only: reads only non-secret quota metadata (nickname, realm, credits, expiry, check-in)
+- Never reads or returns accessToken / refreshToken / cookies / passwords
+- Protected by constant-time Bearer token comparison + per-IP brute-force rate limiting
+
+Environment variables:
+  WB2API_USAGE_TOKEN   (required) Strong random bearer token, e.g. `openssl rand -hex 24`
+  WB2API_DATA_DIR      (optional) Default: /var/lib/workbuddy2api-panel
+  WB2API_HEALTHZ_URL   (optional) Default: http://127.0.0.1:7863/healthz
+  WB2API_SOURCE_NAME   (optional) Display hostname shown in the popup header
+  WB2API_USAGE_PATH    (optional) Default: /wb2api-usage
+  LISTEN_HOST          (optional) Default: 127.0.0.1
+  LISTEN_PORT          (optional) Default: 8086
+"""
+
+import glob
+import hmac
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
+
+USAGE_TOKEN = os.environ.get("WB2API_USAGE_TOKEN", "").strip()
+WB2API_DATA_DIR = os.environ.get("WB2API_DATA_DIR", "/var/lib/workbuddy2api-panel").strip()
+HEALTHZ_URL = os.environ.get("WB2API_HEALTHZ_URL", "http://127.0.0.1:7863/healthz").strip()
+SOURCE_NAME = os.environ.get("WB2API_SOURCE_NAME", "").strip() or socket.gethostname()
+USAGE_PATH = os.environ.get("WB2API_USAGE_PATH", "/wb2api-usage").strip() or "/wb2api-usage"
+LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1").strip()
+LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "8086"))
+
+_CST_TZ = timezone(timedelta(hours=8))
+_ISO_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$")
+
+_FAIL_LOCK = threading.Lock()
+_FAILS = {}
+MAX_FAILS = 8
+WINDOW_SEC = 300
+
+
+def _client_ip(headers, fallback):
+    xff = headers.get("X-Forwarded-For", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return headers.get("X-Real-Ip", fallback)
+
+
+def _is_rate_limited(ip):
+    now = time.time()
+    with _FAIL_LOCK:
+        arr = [t for t in _FAILS.get(ip, []) if now - t < WINDOW_SEC]
+        _FAILS[ip] = arr
+        return len(arr) >= MAX_FAILS
+
+
+def _record_fail(ip):
+    now = time.time()
+    with _FAIL_LOCK:
+        arr = [t for t in _FAILS.get(ip, []) if now - t < WINDOW_SEC]
+        arr.append(now)
+        _FAILS[ip] = arr
+
+
+def _parse_iso_ts(raw):
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if s.startswith("0001-01-01"):
+        return None
+    m = _ISO_RE.match(s)
+    if not m:
+        return None
+    date_part, time_part, tz_part = m.group(1), m.group(2), m.group(3)
+    try:
+        dt = datetime.strptime(date_part + " " + time_part, "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+    if tz_part == "Z":
+        offset = timezone.utc
+    else:
+        sign = 1 if tz_part[0] == "+" else -1
+        tz_clean = tz_part[1:].replace(":", "")
+        hh = int(tz_clean[:2])
+        mm = int(tz_clean[2:4]) if len(tz_clean) >= 4 else 0
+        offset = timezone(timedelta(seconds=sign * (hh * 3600 + mm * 60)))
+    return dt.replace(tzinfo=offset).timestamp()
+
+
+def _format_duration_zh(seconds):
+    s = max(0, int(seconds))
+    days = s // 86400
+    hours = (s % 86400) // 3600
+    mins = (s % 3600) // 60
+    if days > 0:
+        return "%d天 %d小时" % (days, hours)
+    if hours > 0:
+        return "%d小时 %d分钟" % (hours, mins)
+    return "%d分钟" % max(1, mins)
+
+
+def read_wb2api_usage():
+    now_ts = time.time()
+    today_cst = datetime.fromtimestamp(now_ts, _CST_TZ).strftime("%Y-%m-%d")
+
+    keepalive_enabled = None
+    cfg_path = os.path.join(WB2API_DATA_DIR, "config.json")
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            wb_cfg = json.load(f)
+        sched = wb_cfg.get("schedule")
+        if isinstance(sched, dict) and "keepalive_enabled" in sched:
+            keepalive_enabled = bool(sched.get("keepalive_enabled"))
+    except Exception:
+        pass
+
+    # Only read non-secret display metadata (uid, nickname, realm)
+    auth_meta = {}
+    auth_glob = os.path.join(WB2API_DATA_DIR, "auths", "*.json")
+    for p in sorted(glob.glob(auth_glob)):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                doc = json.load(f)
+            acc = doc.get("account") if isinstance(doc.get("account"), dict) else {}
+            auth_info = doc.get("auth") if isinstance(doc.get("auth"), dict) else {}
+            uid = str(acc.get("uid") or "").strip()
+            if not uid:
+                continue
+            auth_meta[uid] = {
+                "nickname": str(acc.get("nickname") or uid[:8]).strip(),
+                "realm": str(auth_info.get("realm") or "cn").strip(),
+            }
+        except Exception:
+            continue
+
+    state_path = os.path.join(WB2API_DATA_DIR, "data", "state.json")
+    with open(state_path, "r", encoding="utf-8") as f:
+        state_doc = json.load(f)
+
+    raw_accounts = state_doc.get("accounts") if isinstance(state_doc.get("accounts"), dict) else {}
+    all_uids = sorted(set(list(raw_accounts.keys()) + list(auth_meta.keys())))
+
+    accounts = []
+    agg_remaining = 0.0
+    agg_total = 0.0
+    agg_used = 0.0
+    healthy_count = 0
+
+    for uid in all_uids:
+        st = raw_accounts.get(uid) if isinstance(raw_accounts.get(uid), dict) else {}
+        meta = auth_meta.get(uid, {})
+        short_id = uid[:8] if len(uid) >= 8 else uid
+        name = meta.get("nickname") or short_id
+        domain = meta.get("realm") or "cn"
+
+        remaining = max(0.0, float(st.get("credits") or 0))
+        total = max(0.0, float(st.get("credits_total") or 0))
+        if total < remaining:
+            total = remaining
+        used = max(0.0, total - remaining)
+        rem_pct = round((remaining / total) * 100.0, 1) if total > 0 else 0.0
+        used_pct = round((used / total) * 100.0, 1) if total > 0 else 0.0
+
+        disabled = bool(st.get("disabled", False))
+        until_ts = _parse_iso_ts(st.get("until"))
+        in_cooldown = bool(until_ts and until_ts > now_ts)
+        dead_fails = int(st.get("session_dead_fails") or 0)
+        consec_fails = int(st.get("consecutive_fails") or 0)
+
+        last_error = None
+        if disabled:
+            status = "disabled"
+            last_error = "账号已禁用，可能需重新登录"
+        elif in_cooldown:
+            status = "cooldown"
+            last_error = "冷却中，剩余 %s" % _format_duration_zh(until_ts - now_ts)
+        elif dead_fails > 0 or consec_fails >= 3:
+            status = "error"
+            last_error = "连续失败 %d 次" % max(dead_fails, consec_fails)
+        else:
+            status = "healthy"
+            healthy_count += 1
+
+        exp_ts = _parse_iso_ts(st.get("credits_earliest_expiry"))
+        exp_rem = st.get("credits_earliest_remaining")
+        reset_text = None
+        reset_at = None
+        if exp_ts and exp_ts > now_ts:
+            reset_at = int(exp_ts * 1000)
+            dur = _format_duration_zh(exp_ts - now_ts)
+            if exp_rem is not None and float(exp_rem) > 0:
+                reset_text = "%s后过期 %d 积分" % (dur, int(round(float(exp_rem))))
+            else:
+                reset_text = "%s后部分积分过期" % dur
+
+        last_checkin_day = str(st.get("last_checkin_day") or "").strip()
+        checkin_today = (last_checkin_day == today_cst) if last_checkin_day else None
+
+        agg_remaining += remaining
+        agg_total += total
+        agg_used += used
+
+        accounts.append({
+            "id": short_id,
+            "name": name,
+            "domain": domain,
+            "status": status,
+            "enabled": not disabled,
+            "remaining": round(remaining, 2),
+            "total": round(total, 2),
+            "used": round(used, 2),
+            "remaining_percent": rem_pct,
+            "used_percent": used_pct,
+            "reset_text": reset_text,
+            "reset_at": reset_at,
+            "checkin_today": checkin_today,
+            "checkin_streak": None,
+            "keepalive_enabled": keepalive_enabled,
+            "last_error": last_error,
+        })
+
+    sum_rem_pct = round((agg_remaining / agg_total) * 100.0, 1) if agg_total > 0 else 0.0
+    sum_used_pct = round((agg_used / agg_total) * 100.0, 1) if agg_total > 0 else 0.0
+
+    service_ok = False
+    if HEALTHZ_URL:
+        try:
+            with urllib.request.urlopen(HEALTHZ_URL, timeout=2) as r:
+                service_ok = (r.status == 200)
+        except Exception:
+            service_ok = False
+
+    return {
+        "ok": True,
+        "service_healthy": service_ok,
+        "fetched_at": int(now_ts * 1000),
+        "source": SOURCE_NAME,
+        "summary": {
+            "total_accounts": len(accounts),
+            "healthy_accounts": healthy_count,
+            "remaining": round(agg_remaining, 2),
+            "total": round(agg_total, 2),
+            "used": round(agg_used, 2),
+            "remaining_percent": sum_rem_pct,
+            "used_percent": sum_used_pct,
+        },
+        "accounts": accounts,
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send_json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path != USAGE_PATH:
+            self._send_json(404, {"ok": False, "error": "not found"})
+            return
+
+        ip = _client_ip(self.headers, self.client_address[0])
+        if _is_rate_limited(ip):
+            self._send_json(429, {"ok": False, "error": "too many attempts"})
+            return
+
+        auth_hdr = self.headers.get("Authorization", "").strip()
+        if not auth_hdr.lower().startswith("bearer "):
+            _record_fail(ip)
+            self._send_json(401, {"ok": False, "error": "unauthorized"})
+            return
+
+        supplied = auth_hdr[7:].strip()
+        if not USAGE_TOKEN or not hmac.compare_digest(supplied, USAGE_TOKEN):
+            _record_fail(ip)
+            self._send_json(401, {"ok": False, "error": "unauthorized"})
+            return
+
+        try:
+            self._send_json(200, read_wb2api_usage())
+        except Exception as exc:
+            self._send_json(502, {"ok": False, "error": "read wb2api usage failed: " + str(exc)})
+
+
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+if __name__ == "__main__":
+    if not USAGE_TOKEN:
+        sys.stderr.write("ERROR: WB2API_USAGE_TOKEN environment variable is required.\n")
+        sys.exit(1)
+    srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
+    print("wb2api-usage-server listening on http://%s:%d%s" % (LISTEN_HOST, LISTEN_PORT, USAGE_PATH), flush=True)
+    srv.serve_forever()

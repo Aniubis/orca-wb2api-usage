@@ -1,0 +1,101 @@
+{
+  "manifestVersion": 2,
+  "id": "wb2api-usage",
+  "name": "WB2API 使用量",
+  "version": "1.0.0",
+  "description": "Display WorkBuddy2API (wb2api) pool quota in Orca's status bar with a native floating Usage popover. 在 Orca 状态栏实时显示 wb2api 号池额度并点击弹出原生浮窗。",
+  "author": {
+    "name": "Aniubis",
+    "url": "https://github.com/Aniubis"
+  },
+  "repository": "https://github.com/Aniubis/orca-wb2api-usage",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "commands": [
+      {
+        "id": "wb2api.togglePopup",
+        "title": "显示/隐藏 WB2API 使用量弹窗",
+        "when": "global"
+      },
+      {
+        "id": "wb2api.refresh",
+        "title": "刷新 WB2API 使用量",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "wb2api-quota",
+        "text": "WB2API --",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "点击弹出 WB2API 使用量卡片 / Click to open WB2API usage card",
+        "alignment": "left",
+        "command": "wb2api.togglePopup"
+      }
+    ],
+    "settings": [
+      {
+        "key": "endpointUrl",
+        "title": "额度接口地址 / Quota Endpoint URL",
+        "description": "自建只读额度接口 URL（例如 https://your-server.example.com/wb2api-usage）",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://your-server.example.com/wb2api-usage"
+      },
+      {
+        "key": "refreshIntervalSec",
+        "title": "自动刷新间隔（秒）/ Refresh Interval (sec)",
+        "description": "后台定时查询 wb2api 额度的间隔秒数（15 ~ 3600）",
+        "type": "integer",
+        "default": 120,
+        "minimum": 15,
+        "maximum": 3600
+      },
+      {
+        "key": "displayMode",
+        "title": "百分比显示方式 / Percentage Display Mode",
+        "description": "状态栏与浮窗默认显示剩余百分比还是已用百分比",
+        "type": "string",
+        "default": "remaining",
+        "enum": ["remaining", "used"],
+        "enumLabels": ["剩余百分比（Remaining %）", "已用百分比（Used %）"]
+      },
+      {
+        "key": "popupTheme",
+        "title": "浮窗主题 / Popover Theme",
+        "description": "点击状态栏弹出卡片的浅色/深色外观",
+        "type": "string",
+        "default": "light",
+        "enum": ["light", "dark", "auto"],
+        "enumLabels": ["浅色（Light）", "深色（Dark）", "跟随 Windows 系统（System）"]
+      },
+      {
+        "key": "warningThresholdPercent",
+        "title": "低额度提醒阈值（%）/ Low Quota Warning (%)",
+        "description": "当总剩余额度百分比低于此值时，状态栏标黄提醒",
+        "type": "integer",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 99
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}
