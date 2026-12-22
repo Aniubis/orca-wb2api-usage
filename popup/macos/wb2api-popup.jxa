@@ -289,7 +289,10 @@ function run(argv) {
       } else if (theme === 'light') {
         win.setAppearance($.NSAppearance.appearanceNamed('NSAppearanceNameAqua'))
       } else {
-        win.setAppearance(null)
+        // JXA bridges `null` as an invalid object, and AppKit then crashes on the next
+        // layout pass (`NSCompositeAppearance` forwarding exception -> SIGTRAP). Use the
+        // app's current appearance so `orca`/`auto` follow the system theme.
+        win.setAppearance($.NSApp.effectiveAppearance)
       }
     } catch (e) {}
   }
