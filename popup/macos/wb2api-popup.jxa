@@ -245,12 +245,27 @@ function run(argv) {
     container.layer.setMasksToBounds(true)
   } catch (e) {}
 
-  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+  // A borderless NSWindow cannot become key, so WKWebView never gets clicks and
+  // the key-window poll used for click-outside dismissal never fires. An NSPanel
+  // with the nonactivating-panel style can become key without activating the app;
+  // the title bar is hidden and its content extends over the whole window.
+  const WINDOW_MASK = 1 | 128 | 32768 // Titled | NonactivatingPanel | FullSizeContentView
+  const win = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
     $.NSMakeRect(frame.x, frame.y, frame.width, frame.height),
-    0, // NSWindowStyleMaskBorderless
+    WINDOW_MASK,
     2, // NSBackingStoreBuffered
     false
   )
+  try { win.setFloatingPanel(true) } catch (e) {}
+  try { win.setBecomesKeyOnlyIfNeeded(false) } catch (e) {}
+  try { win.setTitleVisibility(1) } catch (e) {} // NSWindowTitleHidden
+  try { win.setTitlebarAppearsTransparent(true) } catch (e) {}
+  try {
+    for (let i = 0; i < 3; i++) {
+      const button = win.standardWindowButton(i)
+      if (button) button.setHidden(true)
+    }
+  } catch (e) {}
   win.setOpaque(false)
   win.setBackgroundColor($.NSColor.clearColor)
   win.setHasShadow(true)
@@ -343,7 +358,11 @@ function run(argv) {
     try {
       win.setAlphaValue(0)
       win.makeKeyAndOrderFront(null)
-      app.activateIgnoringOtherApps(true)
+      // Nonactivating panel: do not activate the accessory app; the panel can
+      // become key on its own while Orca's main window stays active.
+      try {
+        win.makeKey()
+      } catch (e0) {}
       try {
         win.makeFirstResponder(webView)
       } catch (e1) {}
