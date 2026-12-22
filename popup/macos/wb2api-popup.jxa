@@ -308,13 +308,12 @@ function run(argv) {
 
   function animateAlpha(target) {
     try {
-      $.NSAnimationContext.beginGrouping()
-      try {
-        $.NSAnimationContext.currentContext.setDuration(target === 1 ? SHOW_FADE_SEC : HIDE_FADE_SEC)
-        win.animator.setAlphaValue(target)
-      } finally {
-        $.NSAnimationContext.endGrouping()
-      }
+      // JXA does not expose NSAnimationContext's class-method grouping API; calling it
+      // throws and leaves the window invisible to the WindowServer. Use the implicit
+      // animation context instead so the fade still works.
+      const ctx = $.NSAnimationContext.currentContext
+      if (ctx) ctx.setDuration(target === 1 ? SHOW_FADE_SEC : HIDE_FADE_SEC)
+      win.animator.setAlphaValue(target)
       return true
     } catch (e) {
       return false
