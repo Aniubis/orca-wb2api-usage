@@ -1,0 +1,508 @@
+// Native macOS floating popover host for WB2API Usage (Orca plugin).
+//
+// The plugin worker launches this file with the system osascript binary:
+//   /usr/bin/osascript -l JavaScript popup/macos/wb2api-popup.jxa \
+//     --html <popup.html> --api http://127.0.0.1:<port> --nonce <hex> --theme <mode> [--resident] [--hidden]
+//
+// It creates a borderless, shadowed floating NSWindow that hosts a WKWebView rendering popup.html,
+// anchors the card to the bottom-left of Orca's window (right above Orca's 24px status bar), and
+// shows/hides it whenever the worker emits a popup event. The web page talks to the same
+// localhost bridge for live state and actions, so everything runs on stock macOS tools:
+// no Xcode, no compiler, no third-party dependencies.
+//
+// Notes on the JXA bridge used here (osascript "JavaScript for Automation"):
+// - Every ObjC selector is written without colons, e.g. initWithContentRect:styleMask:backing:defer:
+//   becomes initWithContentRectStyleMaskBackingDefer(...).
+// - Periodic work uses an NSTimer whose target is an NSBlockOperation; the timer fires its `main`
+//   selector, which runs the block. This is the reliable block-without-subclassing pattern in JXA.
+// - Popup events are pulled from the worker with a 150 ms timer (`GET /popup-poll?since=<seq>`).
+
+ObjC.import('Cocoa')
+ObjC.import('WebKit')
+ObjC.import('Quartz')
+
+const CARD_WIDTH_FALLBACK = 428
+const CARD_HEIGHT_FALLBACK = 240
+const CARD_WIDTH_MIN = 320
+const CARD_WIDTH_MAX = 640
+const CARD_HEIGHT_MIN = 120
+const CARD_HEIGHT_MAX = 960
+const STATUS_BAR_HEIGHT = 24
+const EDGE_MARGIN = 8
+const CORNER_RADIUS = 14
+const POLL_INTERVAL_SEC = 0.15
+const MAX_POLL_FAILURES = 10
+const SHOW_FADE_SEC = 0.16
+const HIDE_FADE_SEC = 0.12
+const BLUR_GRACE_MS = 320
+const TOGGLE_REOPEN_GUARD_MS = 260
+
+function logLine(message) {
+  try {
+    console.log('[wb2api-popup] ' + message)
+  } catch (e) {}
+}
+
+function jsString(value) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value
+  try {
+    if (typeof value.js === 'string') return value.js
+  } catch (e) {}
+  return String(value)
+}
+
+function readTextFromURL(url) {
+  try {
+    const data = $.NSData.dataWithContentsOfURL(url)
+    if (!data) return null
+    const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)
+    if (!text) return null
+    return jsString(text)
+  } catch (e) {
+    return null
+  }
+}
+
+function readTextFromFile(filePath) {
+  try {
+    const data = $.NSData.dataWithContentsOfFile(filePath)
+    if (!data) return ''
+    const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)
+    return text ? jsString(text) : ''
+  } catch (e) {
+    return ''
+  }
+}
+
+function parseArgs(argv) {
+  const opts = { api: '', nonce: '', theme: 'orca', html: '', resident: false, hidden: false }
+  const args = argv ? Array.prototype.slice.call(argv) : []
+  for (let i = 0; i < args.length; i++) {
+    const key = String(args[i])
+    if (key === '--api') opts.api = String(args[++i] || '')
+    else if (key === '--nonce') opts.nonce = String(args[++i] || '')
+    else if (key === '--theme') opts.theme = String(args[++i] || 'orca')
+    else if (key === '--html') opts.html = String(args[++i] || '')
+    else if (key === '--resident') opts.resident = true
+    else if (key === '--hidden') opts.hidden = true
+  }
+  return opts
+}
+
+function readRect(value) {
+  if (!value) return { x: 0, y: 0, width: 0, height: 0 }
+  const origin = value.origin !== undefined ? value.origin : value
+  const size = value.size !== undefined ? value.size : value
+  return {
+    x: Number(origin.x || 0),
+    y: Number(origin.y || 0),
+    width: Number(size.width || 0),
+    height: Number(size.height || 0)
+  }
+}
+
+function allScreens() {
+  const out = []
+  try {
+    const screens = $.NSScreen.screens
+    const count = Number(screens.count)
+    for (let i = 0; i < count; i++) {
+      const frame = readRect(screens.objectAtIndex(i).frame)
+      if (frame.width > 0 && frame.height > 0) out.push(frame)
+    }
+  } catch (e) {}
+  if (out.length === 0) out.push({ x: 0, y: 0, width: 1440, height: 900 })
+  return out
+}
+
+function primaryScreenHeight(screens) {
+  // NSScreen.screens[0] is the primary display; CGWindowList bounds are in a top-left
+  // origin coordinate space based on that display.
+  if (screens.length > 0 && screens[0].height > 0) return screens[0].height
+  return 900
+}
+
+function screenContaining(screens, px, py) {
+  for (let i = 0; i < screens.length; i++) {
+    const s = screens[i]
+    if (px >= s.x && px <= s.x + s.width && py >= s.y && py <= s.y + s.height) return s
+  }
+  return screens[0] || { x: 0, y: 0, width: 1440, height: 900 }
+}
+
+function windowList() {
+  try {
+    // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16), kCGNullWindowID (0)
+    const ref = $.CGWindowListCopyWindowInfo(1 | 16, 0)
+    if (!ref) return []
+    // Tolerate the different CFArrayRef bridges across JXA versions.
+    const attempts = [
+      function () { return ObjC.deepUnwrap(ObjC.castRefToObject(ref)) },
+      function () { return ObjC.deepUnwrap(ObjC.cast(ref, 'NSArray')) },
+      function () { return ObjC.deepUnwrap(ref) }
+    ]
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        const list = attempts[i]()
+        if (Array.isArray(list)) return list
+      } catch (e) {}
+    }
+    return []
+  } catch (e) {
+    return []
+  }
+}
+
+function findOrcaWindow() {
+  // CGWindowListCopyWindowInfo returns windows front to back, so the first Orca
+  // main-level window is the one the person just clicked in.
+  const windows = windowList()
+  for (let i = 0; i < windows.length; i++) {
+    const info = windows[i] || {}
+    const owner = String(info.kCGWindowOwnerName || '')
+    if (owner.toLowerCase() !== 'orca') continue
+    if (Number(info.kCGWindowLayer || 0) !== 0) continue
+    if (info.kCGWindowIsOnscreen !== undefined && Number(info.kCGWindowIsOnscreen) === 0) continue
+    const bounds = info.kCGWindowBounds || {}
+    const width = Number(bounds.Width || 0)
+    const height = Number(bounds.Height || 0)
+    if (width < 320 || height < 200) continue
+    return {
+      x: Number(bounds.X || 0),
+      y: Number(bounds.Y || 0),
+      width: width,
+      height: height
+    }
+  }
+  return null
+}
+
+function computeFrame(size) {
+  const screens = allScreens()
+  const primaryHeight = primaryScreenHeight(screens)
+  const width = Math.max(CARD_WIDTH_MIN, Math.min(CARD_WIDTH_MAX, Math.round(size.width || CARD_WIDTH_FALLBACK)))
+  const height = Math.max(CARD_HEIGHT_MIN, Math.min(CARD_HEIGHT_MAX, Math.round(size.height || CARD_HEIGHT_FALLBACK)))
+
+  const orca = findOrcaWindow()
+  let target
+  let x
+  let bottomY
+  if (orca) {
+    const orcaBottomY = primaryHeight - (orca.y + orca.height)
+    target = screenContaining(screens, orca.x + orca.width / 2, orcaBottomY + orca.height / 2)
+    x = orca.x + EDGE_MARGIN
+    bottomY = orcaBottomY + STATUS_BAR_HEIGHT + EDGE_MARGIN
+  } else {
+    target = screenContaining(screens, screens[0].x + screens[0].width / 2, screens[0].y + screens[0].height / 2)
+    x = target.x + EDGE_MARGIN
+    bottomY = target.y + STATUS_BAR_HEIGHT + EDGE_MARGIN
+  }
+
+  const minX = target.x - 10
+  const maxX = target.x + target.width - width + 10
+  if (x > maxX) x = maxX
+  if (x < minX) x = minX
+  const topLimit = target.y + target.height + 10
+  if (bottomY + height > topLimit) bottomY = topLimit - height
+  if (bottomY < target.y - 10) bottomY = target.y - 10
+
+  return { x: Math.round(x), y: Math.round(bottomY), width: width, height: height }
+}
+
+function run(argv) {
+  const opts = parseArgs(argv)
+  if (!opts.api || !opts.nonce || !opts.html) {
+    logLine('missing --api / --nonce / --html')
+    return 1
+  }
+
+  const app = $.NSApplication.sharedApplication
+  // NSApplicationActivationPolicyAccessory (1): windows and key focus, but no Dock icon or menu bar.
+  app.setActivationPolicy(1)
+
+  let html = readTextFromFile(opts.html)
+  if (!html) {
+    logLine('cannot read popup html: ' + opts.html)
+    return 2
+  }
+
+  const bootstrap = 'window.__WB2API__ = ' + JSON.stringify({
+    apiBase: opts.api,
+    nonce: opts.nonce,
+    theme: opts.theme
+  }) + ';'
+  html = html.replace('/*__WB2API_BOOTSTRAP__*/', function () { return bootstrap })
+
+  let frame = computeFrame({ width: CARD_WIDTH_FALLBACK, height: CARD_HEIGHT_FALLBACK })
+
+  // The content view clips its layer to the card's rounded corners; the window shadow is
+  // computed from what is actually drawn, so no transparent shadow padding is needed.
+  const container = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, frame.width, frame.height))
+  container.setWantsLayer(true)
+  try {
+    container.layer.setCornerRadius(CORNER_RADIUS)
+    container.layer.setMasksToBounds(true)
+  } catch (e) {}
+
+  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(frame.x, frame.y, frame.width, frame.height),
+    0, // NSWindowStyleMaskBorderless
+    2, // NSBackingStoreBuffered
+    false
+  )
+  win.setOpaque(false)
+  win.setBackgroundColor($.NSColor.clearColor)
+  win.setHasShadow(true)
+  win.setLevel(3) // NSFloatingWindowLevel
+  win.setCollectionBehavior(1 | 256) // canJoinAllSpaces | fullScreenAuxiliary
+  win.setHidesOnDeactivate(false)
+  win.setReleasedWhenClosed(false)
+  win.setMovable(false)
+  win.setTitle('WB2API 使用量')
+  win.setContentView(container)
+
+  const webConfig = $.WKWebViewConfiguration.alloc.init
+  const webView = $.WKWebView.alloc.initWithFrameConfiguration(
+    $.NSMakeRect(0, 0, frame.width, frame.height),
+    webConfig
+  )
+  webView.setAutoresizingMask(2 | 16) // NSViewWidthSizable | NSViewHeightSizable
+  container.addSubview(webView)
+  webView.loadHTMLStringBaseURL(html, $.NSURL.URLWithString(opts.api + '/__wb2api_popup__'))
+
+  let pollTimer = null
+  let alive = true
+  let seq = 0
+  let failures = 0
+  let isShown = false
+  let everKey = false
+  let shownAt = 0
+  let lastHideAt = 0
+  let currentTheme = opts.theme
+  let currentSize = { width: frame.width, height: frame.height }
+
+  function applyTheme(theme) {
+    try {
+      if (theme === 'dark') {
+        win.setAppearance($.NSAppearance.appearanceNamed('NSAppearanceNameDarkAqua'))
+      } else if (theme === 'light') {
+        win.setAppearance($.NSAppearance.appearanceNamed('NSAppearanceNameAqua'))
+      } else {
+        win.setAppearance(null)
+      }
+    } catch (e) {}
+  }
+
+  function windowIsKey() {
+    try {
+      if (typeof win.isKeyWindow === 'function') return !!win.isKeyWindow()
+      return !!win.isKeyWindow
+    } catch (e) {
+      return false
+    }
+  }
+
+  function animateAlpha(target) {
+    try {
+      $.NSAnimationContext.beginGrouping()
+      try {
+        $.NSAnimationContext.currentContext.setDuration(target === 1 ? SHOW_FADE_SEC : HIDE_FADE_SEC)
+        win.animator.setAlphaValue(target)
+      } finally {
+        $.NSAnimationContext.endGrouping()
+      }
+      return true
+    } catch (e) {
+      return false
+    }
+  }
+
+  function positionWindow(size, animate) {
+    const next = computeFrame(size)
+    const rect = $.NSMakeRect(next.x, next.y, next.width, next.height)
+    if (animate) {
+      try {
+        win.setFrameDisplayAnimate(rect, true, true)
+        return
+      } catch (e) {}
+    }
+    try {
+      win.setFrameDisplay(rect, true)
+    } catch (e) {}
+  }
+
+  function showWindow() {
+    if (!alive || isShown) return
+    positionWindow(currentSize, false)
+    isShown = true
+    everKey = false
+    shownAt = Date.now()
+    try {
+      win.setAlphaValue(0)
+      win.makeKeyAndOrderFront(null)
+      app.activateIgnoringOtherApps(true)
+      try {
+        win.makeFirstResponder(webView)
+      } catch (e1) {}
+      if (!animateAlpha(1)) win.setAlphaValue(1)
+    } catch (e) {
+      try {
+        win.setAlphaValue(1)
+        win.makeKeyAndOrderFront(null)
+      } catch (e2) {}
+    }
+  }
+
+  function quit() {
+    if (!alive) return
+    alive = false
+    try {
+      if (pollTimer) pollTimer.invalidate()
+    } catch (e) {}
+    try {
+      win.orderOut(null)
+    } catch (e) {}
+    try {
+      app.terminate(null)
+    } catch (e) {}
+  }
+
+  function hideWindow() {
+    if (!isShown) return
+    isShown = false
+    everKey = false
+    lastHideAt = Date.now()
+    let animated = false
+    try {
+      animateAlpha(0)
+      const op = $.NSBlockOperation.blockOperationWithBlock(function () {
+        if (isShown) return
+        try {
+          win.orderOut(null)
+          win.setAlphaValue(1)
+        } catch (e) {}
+        if (!opts.resident) quit()
+      })
+      $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+        HIDE_FADE_SEC + 0.02,
+        op,
+        'main',
+        null,
+        false
+      )
+      animated = true
+    } catch (e) {}
+    if (!animated) {
+      try {
+        win.orderOut(null)
+        win.setAlphaValue(1)
+      } catch (e2) {}
+      if (!opts.resident) quit()
+    }
+  }
+
+  function applySize(size) {
+    if (!size || typeof size !== 'object') return
+    const width = Math.max(CARD_WIDTH_MIN, Math.min(CARD_WIDTH_MAX, Math.round(Number(size.width) || CARD_WIDTH_FALLBACK)))
+    const height = Math.max(CARD_HEIGHT_MIN, Math.min(CARD_HEIGHT_MAX, Math.round(Number(size.height) || CARD_HEIGHT_FALLBACK)))
+    if (width === currentSize.width && height === currentSize.height) return
+    currentSize = { width: width, height: height }
+    positionWindow(currentSize, isShown)
+  }
+
+  function handlePoll(payload) {
+    if (!payload || typeof payload !== 'object') return
+
+    if (payload.theme && payload.theme !== currentTheme) {
+      currentTheme = String(payload.theme)
+      applyTheme(currentTheme)
+    }
+    if (payload.size) applySize(payload.size)
+
+    const events = Array.isArray(payload.events) ? payload.events : []
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i] || {}
+      if (ev.type === 'quit') {
+        quit()
+        return
+      }
+      if (ev.type === 'hide') {
+        hideWindow()
+      } else if (ev.type === 'toggle') {
+        if (isShown) {
+          hideWindow()
+        } else if (Date.now() - lastHideAt >= TOGGLE_REOPEN_GUARD_MS) {
+          showWindow()
+        }
+      }
+    }
+
+    if (typeof payload.seq === 'number') {
+      seq = payload.seq
+      failures = 0
+    }
+
+    if (isShown) {
+      const keyNow = windowIsKey()
+      if (keyNow) {
+        everKey = true
+      } else if (everKey && Date.now() - shownAt > BLUR_GRACE_MS) {
+        // Clicking anywhere outside (Orca, another app, the desktop) hides the card.
+        hideWindow()
+      }
+    }
+  }
+
+  function readPoll(since) {
+    const url = $.NSURL.URLWithString(
+      opts.api + '/popup-poll?since=' + since + '&nonce=' + encodeURIComponent(opts.nonce)
+    )
+    const text = readTextFromURL(url)
+    if (text === null) return null
+    return JSON.parse(text)
+  }
+
+  function pollOnce() {
+    if (!alive) return
+    let payload = null
+    try {
+      payload = readPoll(seq)
+    } catch (e) {
+      payload = null
+    }
+    if (!payload) {
+      failures += 1
+      if (failures >= MAX_POLL_FAILURES) quit()
+      return
+    }
+    try {
+      handlePoll(payload)
+    } catch (e) {
+      logLine('poll handler error: ' + (e && e.message ? e.message : String(e)))
+    }
+  }
+
+  applyTheme(currentTheme)
+  if (!opts.hidden) {
+    showWindow()
+  } else {
+    try {
+      win.setAlphaValue(1)
+    } catch (e) {}
+  }
+
+  const timerOp = $.NSBlockOperation.blockOperationWithBlock(function () {
+    pollOnce()
+  })
+  pollTimer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+    POLL_INTERVAL_SEC,
+    timerOp,
+    'main',
+    null,
+    true
+  )
+
+  app.run()
+  return 0
+}

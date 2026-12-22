@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "wb2api-usage",
   "name": "WB2API 使用量",
-  "version": "1.0.0",
-  "description": "Display WorkBuddy2API (wb2api) pool quota in Orca's status bar with a native floating Usage popover. 在 Orca 状态栏实时显示 wb2api 号池额度并点击弹出原生浮窗。",
+  "version": "1.1.0",
+  "description": "Display WorkBuddy2API (wb2api) pool quota in Orca's status bar with a native floating Usage popover on Windows and macOS. 在 Orca 状态栏实时显示 wb2api 号池额度，Windows / macOS 点击弹出原生浮窗。",
   "author": {
     "name": "Aniubis",
     "url": "https://github.com/Aniubis"
@@ -74,7 +74,7 @@
         "type": "string",
         "default": "orca",
         "enum": ["orca", "light", "dark", "auto"],
-        "enumLabels": ["跟随 Orca", "浅色（Light）", "深色（Dark）", "跟随 Windows 系统（System）"]
+        "enumLabels": ["跟随 Orca", "浅色（Light）", "深色（Dark）", "跟随系统（System）"]
       },
       {
         "key": "warningThresholdPercent",

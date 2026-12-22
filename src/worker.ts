@@ -7,6 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
@@ -31,6 +32,13 @@ const DEFAULT_POPUP_THEME: PopupTheme = 'orca'
 const DEFAULT_WARNING_THRESHOLD = 20
 const FETCH_TIMEOUT_MS = 10_000
 const STATUS_BAR_TOOLTIP_MAX = 250
+const POPUP_EVENT_LOG_LIMIT = 64
+const POPUP_WIDTH_DEFAULT = 428
+const POPUP_HEIGHT_DEFAULT = 240
+const POPUP_WIDTH_MIN = 320
+const POPUP_WIDTH_MAX = 640
+const POPUP_HEIGHT_MIN = 120
+const POPUP_HEIGHT_MAX = 960
 
 type RuntimeConfig = {
   endpointUrl: string
@@ -48,8 +56,16 @@ let activePopupNonce: string | null = null
 const activeEventStreams = new Set<http.ServerResponse>()
 let activeUsageWatcher: fs.FSWatcher | null = null
 let activeUsageDebounce: ReturnType<typeof setTimeout> | null = null
+let popupEventSeq = 0
+let popupEventLog: Array<{ seq: number; event: Record<string, unknown> }> = []
+let popupViewport = { width: POPUP_WIDTH_DEFAULT, height: POPUP_HEIGHT_DEFAULT }
 
 function pushPopupEvent(eventObj: Record<string, unknown>): boolean {
+  popupEventSeq += 1
+  popupEventLog.push({ seq: popupEventSeq, event: eventObj })
+  if (popupEventLog.length > POPUP_EVENT_LOG_LIMIT) {
+    popupEventLog.splice(0, popupEventLog.length - POPUP_EVENT_LOG_LIMIT)
+  }
   const line = `${JSON.stringify(eventObj)}\n`
   let delivered = false
   for (const res of activeEventStreams) {
@@ -65,6 +81,11 @@ function pushPopupEvent(eventObj: Record<string, unknown>): boolean {
     }
   }
   return delivered
+}
+
+function resetPopupEventBacklog(): void {
+  popupEventSeq = 0
+  popupEventLog = []
 }
 
 function shutdownPopupRuntime(): void {
@@ -89,6 +110,8 @@ function shutdownPopupRuntime(): void {
   }
   activePopupPort = null
   activePopupNonce = null
+  resetPopupEventBacklog()
+  popupViewport = { width: POPUP_WIDTH_DEFAULT, height: POPUP_HEIGHT_DEFAULT }
 }
 
 function stopUsageWatcher(): void {
@@ -465,11 +488,68 @@ function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown
   })
 }
 
-function resolvePopupExe(): string | null {
+export function resolveOrcaUserDataDir(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  homeDir: string
+): string | null {
+  const fromEnv = typeof env.ORCA_USER_DATA_PATH === 'string' ? env.ORCA_USER_DATA_PATH.trim() : ''
+  if (fromEnv) return fromEnv
+  if (platform === 'win32') {
+    const appData = typeof env.APPDATA === 'string' ? env.APPDATA.trim() : ''
+    return appData ? path.join(appData, 'orca') : null
+  }
+  if (platform === 'darwin') {
+    return homeDir ? path.join(homeDir, 'Library', 'Application Support', 'orca') : null
+  }
+  if (platform === 'linux') {
+    const configHome = typeof env.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : ''
+    const base = configHome || (homeDir ? path.join(homeDir, '.config') : '')
+    return base ? path.join(base, 'orca') : null
+  }
+  return null
+}
+
+export type PopupLaunch = {
+  platform: 'win32' | 'darwin'
+  command: string
+  args: string[]
+}
+
+export function buildPopupLaunch(
+  platform: NodeJS.Platform,
+  popupRoot: string,
+  options: { apiBase: string; nonce: string; theme: PopupTheme; resident: boolean; hidden: boolean },
+  fileExists: (filePath: string) => boolean = fs.existsSync
+): PopupLaunch | null {
+  const sharedArgs = ['--api', options.apiBase, '--nonce', options.nonce, '--theme', options.theme]
+  if (options.resident) sharedArgs.push('--resident')
+  if (options.hidden) sharedArgs.push('--hidden')
+
+  if (platform === 'win32') {
+    const exePath = path.join(popupRoot, 'wb2api-popup.exe')
+    if (!fileExists(exePath)) return null
+    return { platform: 'win32', command: exePath, args: sharedArgs }
+  }
+
+  if (platform === 'darwin') {
+    const scriptPath = path.join(popupRoot, 'macos', 'wb2api-popup.jxa')
+    const htmlPath = path.join(popupRoot, 'macos', 'popup.html')
+    if (!fileExists(scriptPath) || !fileExists(htmlPath)) return null
+    return {
+      platform: 'darwin',
+      command: '/usr/bin/osascript',
+      args: ['-l', 'JavaScript', scriptPath, '--html', htmlPath, ...sharedArgs]
+    }
+  }
+
+  return null
+}
+
+function resolvePopupRoot(): string | null {
   try {
     const thisDir = path.dirname(fileURLToPath(import.meta.url))
-    const candidate = path.resolve(thisDir, '../popup/wb2api-popup.exe')
-    return fs.existsSync(candidate) ? candidate : null
+    return path.resolve(thisDir, '../popup')
   } catch {
     return null
   }
@@ -477,9 +557,8 @@ function resolvePopupExe(): string | null {
 
 function startPassiveUsageSyncWatcher(onExternalRefresh: () => void): void {
   stopUsageWatcher()
-  const appData = process.env.APPDATA
-  if (!appData) return
-  const orcaDir = path.join(appData, 'orca')
+  const orcaDir = resolveOrcaUserDataDir(process.platform, process.env, os.homedir())
+  if (!orcaDir) return
   const readingsPath = path.join(orcaDir, 'orca-usage-readings.json')
   if (!fs.existsSync(orcaDir)) return
 
@@ -685,30 +764,50 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     const nonce = crypto.randomBytes(24).toString('hex')
     const server = http.createServer(async (req, res) => {
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Headers': 'X-Nonce, Content-Type',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+      }
       const sendJson = (code: number, obj: unknown) => {
         const body = JSON.stringify(obj)
         res.writeHead(code, {
           'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store'
+          'Cache-Control': 'no-store',
+          ...corsHeaders
         })
         res.end(body)
       }
 
-      if (req.headers['x-nonce'] !== nonce) {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, { ...corsHeaders, 'Access-Control-Max-Age': '600' })
+        res.end()
+        return
+      }
+
+      const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const pathname = requestUrl.pathname
+      const headerNonce = req.headers['x-nonce']
+      const queryNonce = requestUrl.searchParams.get('nonce')
+      const nonceOk =
+        (typeof headerNonce === 'string' && headerNonce === nonce) ||
+        (req.method === 'GET' && queryNonce !== null && queryNonce === nonce)
+      if (!nonceOk) {
         sendJson(403, { error: 'forbidden' })
         return
       }
 
       try {
-        if (req.method === 'GET' && req.url === '/ping') {
+        if (req.method === 'GET' && pathname === '/ping') {
           sendJson(200, { ok: true })
           return
         }
-        if (req.method === 'GET' && req.url === '/events') {
+        if (req.method === 'GET' && pathname === '/events') {
           res.writeHead(200, {
             'Content-Type': 'application/x-ndjson; charset=utf-8',
             'Cache-Control': 'no-store',
-            Connection: 'keep-alive'
+            Connection: 'keep-alive',
+            ...corsHeaders
           })
           res.write(':\n')
           activeEventStreams.add(res)
@@ -717,18 +816,31 @@ export default function activate(orca: OrcaWorkerApi): void {
           })
           return
         }
-        if (req.method === 'GET' && req.url === '/state') {
+        if (req.method === 'GET' && pathname === '/popup-poll') {
+          const sinceRaw = requestUrl.searchParams.get('since') ?? ''
+          const since = /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : 0
+          // Each poll opens a fresh localhost request; close the socket right after replying.
+          res.setHeader('Connection', 'close')
+          sendJson(200, {
+            seq: popupEventSeq,
+            events: popupEventLog.filter((entry) => entry.seq > since).map((entry) => entry.event),
+            size: popupViewport,
+            theme: state.popupTheme
+          })
+          return
+        }
+        if (req.method === 'GET' && pathname === '/state') {
           await syncMetaFromHost()
           if (!state.hasToken || !state.endpointUrl) state = { ...state, status: 'unconfigured' }
           sendJson(200, state)
           return
         }
-        if (req.method === 'POST' && req.url === '/refresh') {
+        if (req.method === 'POST' && pathname === '/refresh') {
           const next = await refreshUsage()
           sendJson(200, next)
           return
         }
-        if (req.method === 'POST' && req.url === '/toggle-mode') {
+        if (req.method === 'POST' && pathname === '/toggle-mode') {
           const nextMode: DisplayMode = state.displayMode === 'remaining' ? 'used' : 'remaining'
           await orca.settings.set('displayMode', nextMode)
           await syncMetaFromHost()
@@ -737,7 +849,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           sendJson(200, state)
           return
         }
-        if (req.method === 'POST' && req.url === '/save-config') {
+        if (req.method === 'POST' && pathname === '/save-config') {
           const body = await readJsonBody(req)
           const next = await applySaveConfig({
             endpointUrl: typeof body.endpointUrl === 'string' ? body.endpointUrl : undefined,
@@ -746,12 +858,28 @@ export default function activate(orca: OrcaWorkerApi): void {
           sendJson(200, next)
           return
         }
-        if (req.method === 'POST' && req.url === '/clear-token') {
+        if (req.method === 'POST' && pathname === '/clear-token') {
           await orca.secrets.delete(SECRET_TOKEN_KEY)
           state = { ...state, hasToken: false, status: 'unconfigured', error: null, nextRefreshAt: null }
           await publishStatusBar()
           pushPopupEvent({ type: 'state', state })
           sendJson(200, state)
+          return
+        }
+        if (req.method === 'POST' && pathname === '/popup-size') {
+          const body = await readJsonBody(req)
+          const width = asNumber(body.width, popupViewport.width)
+          const height = asNumber(body.height, popupViewport.height)
+          popupViewport = {
+            width: Math.max(POPUP_WIDTH_MIN, Math.min(POPUP_WIDTH_MAX, Math.round(width))),
+            height: Math.max(POPUP_HEIGHT_MIN, Math.min(POPUP_HEIGHT_MAX, Math.round(height)))
+          }
+          sendJson(200, { ok: true, size: popupViewport })
+          return
+        }
+        if (req.method === 'POST' && pathname === '/popup-request-hide') {
+          pushPopupEvent({ type: 'hide' })
+          sendJson(200, { ok: true })
           return
         }
         sendJson(404, { error: 'not found' })
@@ -777,23 +905,71 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { apiBase: `http://127.0.0.1:${addr.port}`, nonce }
   }
 
+  let popupSpawnInFlight: Promise<boolean> | null = null
+  let popupSpawnHidden = true
+
   async function spawnResidentPopup(hidden: boolean): Promise<boolean> {
     if (activePopupProc && !activePopupProc.killed) return true
-    const exePath = resolvePopupExe()
-    if (!exePath) return false
+    if (popupSpawnInFlight) {
+      const spawnedHidden = popupSpawnHidden
+      const ok = await popupSpawnInFlight
+      // A hidden pre-warm and a click can race right after boot; make sure a visible click still shows.
+      if (ok && spawnedHidden && !hidden) pushPopupEvent({ type: 'toggle', state })
+      return ok
+    }
+    popupSpawnHidden = hidden
+    popupSpawnInFlight = spawnResidentPopupNow(hidden).finally(() => {
+      popupSpawnInFlight = null
+    })
+    return popupSpawnInFlight
+  }
+
+  async function spawnResidentPopupNow(hidden: boolean): Promise<boolean> {
+    const popupRoot = resolvePopupRoot()
+    if (!popupRoot) return false
     const bridge = await ensurePopupBridge()
     if (!bridge) return false
 
-    const args = ['--api', bridge.apiBase, '--nonce', bridge.nonce, '--theme', state.popupTheme, '--resident']
-    if (hidden) args.push('--hidden')
+    const launch = buildPopupLaunch(process.platform, popupRoot, {
+      apiBase: bridge.apiBase,
+      nonce: bridge.nonce,
+      theme: state.popupTheme,
+      resident: true,
+      hidden
+    })
+    if (!launch) {
+      orca.log(`popup launcher not found under ${popupRoot} for ${process.platform}`)
+      return false
+    }
 
-    const child = spawn(exePath, args, {
-      stdio: 'ignore',
+    // A freshly spawned popup starts polling from seq 0, so drop events from any previous process.
+    resetPopupEventBacklog()
+    // Capture the helper's stderr on macOS so JXA errors reach `orca plugin logs`.
+    const stdioOption: 'ignore' | ['ignore', 'ignore', 'pipe'] =
+      launch.platform === 'darwin' ? ['ignore', 'ignore', 'pipe'] : 'ignore'
+    const child = spawn(launch.command, launch.args, {
+      stdio: stdioOption,
       windowsHide: false
     })
     activePopupProc = child
-    child.once('exit', () => {
+    if (launch.platform === 'darwin' && child.stderr) {
+      let stderrTail = ''
+      child.stderr.on('data', (chunk: Buffer) => {
+        if (stderrTail.length > 4000) return
+        stderrTail += chunk.toString('utf8')
+        const lines = stderrTail.split(/\r?\n/)
+        stderrTail = lines.pop() ?? ''
+        for (const line of lines) {
+          const trimmed = line.trim()
+          if (trimmed) orca.log(`popup: ${trimmed.slice(0, 400)}`)
+        }
+      })
+    }
+    child.once('exit', (code, signal) => {
       if (activePopupProc === child) activePopupProc = null
+      if (launch.platform === 'darwin' && code !== 0) {
+        orca.log(`popup exited (code=${String(code)}, signal=${String(signal)})`)
+      }
     })
     child.once('error', (err) => {
       orca.log(`popup launch error: ${err.message}`)
@@ -813,14 +989,19 @@ export default function activate(orca: OrcaWorkerApi): void {
       void refreshUsage()
     }
 
-    // Fast path (<16ms): push toggle directly to pre-warmed resident window
-    if (activePopupProc && !activePopupProc.killed && pushPopupEvent({ type: 'toggle', state })) {
-      return 'toggled'
+    // Fast path: push toggle directly to the pre-warmed resident window. The macOS popup
+    // also pulls events through /popup-poll, so queuing the event is enough there.
+    if (activePopupProc && !activePopupProc.killed) {
+      const delivered = pushPopupEvent({ type: 'toggle', state })
+      if (delivered || process.platform === 'darwin') return 'toggled'
     }
 
     // Cold fallback (or first run): launch resident popup visibly right away
     const ok = await spawnResidentPopup(false)
-    return ok ? 'opened' : '未找到浮窗程序 popup/wb2api-popup.exe'
+    if (ok) return 'opened'
+    return process.platform === 'darwin'
+      ? '未找到 macOS 浮窗脚本 popup/macos/wb2api-popup.jxa'
+      : '未找到浮窗程序 popup/wb2api-popup.exe'
   }
 
   orca.panels.handle('usage.getState', async () => {
@@ -889,7 +1070,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     reschedule(cfg.refreshIntervalSec)
     await refreshUsage()
     // Pre-warm hidden resident popup in desktop runtime (skip during node --test)
-    if (!process.env.NODE_TEST_CONTEXT && process.platform === 'win32') {
+    if (
+      !process.env.NODE_TEST_CONTEXT &&
+      (process.platform === 'win32' || process.platform === 'darwin')
+    ) {
       void spawnResidentPopup(true)
     }
   })()

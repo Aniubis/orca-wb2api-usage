@@ -1,7 +1,8 @@
 // Unit tests for src/worker.ts using Orca's mockHost and mountWorker.
+import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { normalizeUsagePayload } from './worker'
+import { buildPopupLaunch, normalizeUsagePayload, resolveOrcaUserDataDir } from './worker'
 
 test('normalizes snake_case payload from quota endpoint', () => {
   const snap = normalizeUsagePayload(
@@ -110,4 +111,101 @@ test('fetches usage with Bearer token, caches snapshot, and updates status bar',
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('resolves the Orca user data folder on every desktop platform', () => {
+  assert.equal(
+    resolveOrcaUserDataDir('darwin', {}, '/Users/demo'),
+    path.join('/Users/demo', 'Library', 'Application Support', 'orca')
+  )
+  assert.equal(
+    resolveOrcaUserDataDir('win32', { APPDATA: 'C:\\Users\\demo\\AppData\\Roaming' }, 'C:\\Users\\demo'),
+    path.join('C:\\Users\\demo\\AppData\\Roaming', 'orca')
+  )
+  assert.equal(
+    resolveOrcaUserDataDir('linux', { XDG_CONFIG_HOME: '/home/demo/.config' }, '/home/demo'),
+    path.join('/home/demo/.config', 'orca')
+  )
+  assert.equal(resolveOrcaUserDataDir('win32', {}, 'C:\\Users\\demo'), null)
+  // Orca's own ORCA_USER_DATA_PATH wins when the host sets it (all platforms).
+  assert.equal(
+    resolveOrcaUserDataDir('darwin', { ORCA_USER_DATA_PATH: '/custom/orca' }, '/Users/demo'),
+    '/custom/orca'
+  )
+})
+
+test('builds the macOS osascript launch without a compiled helper', () => {
+  const popupRoot = path.join('/opt', 'orca-wb2api-usage', 'popup')
+  const launch = buildPopupLaunch(
+    'darwin',
+    popupRoot,
+    { apiBase: 'http://127.0.0.1:43210', nonce: 'abc123', theme: 'dark', resident: true, hidden: true },
+    () => true
+  )
+  assert.ok(launch)
+  assert.equal(launch?.platform, 'darwin')
+  assert.equal(launch?.command, '/usr/bin/osascript')
+  assert.deepEqual(launch?.args, [
+    '-l',
+    'JavaScript',
+    path.join(popupRoot, 'macos', 'wb2api-popup.jxa'),
+    '--html',
+    path.join(popupRoot, 'macos', 'popup.html'),
+    '--api',
+    'http://127.0.0.1:43210',
+    '--nonce',
+    'abc123',
+    '--theme',
+    'dark',
+    '--resident',
+    '--hidden'
+  ])
+  assert.equal(
+    buildPopupLaunch(
+      'darwin',
+      popupRoot,
+      { apiBase: 'http://127.0.0.1:1', nonce: 'n', theme: 'orca', resident: true, hidden: false },
+      (filePath) => !filePath.endsWith('popup.html')
+    ),
+    null
+  )
+})
+
+test('keeps the Windows WPF launch and declines unsupported platforms', () => {
+  const popupRoot = path.join('C:\\plugins', 'orca-wb2api-usage', 'popup')
+  const winLaunch = buildPopupLaunch(
+    'win32',
+    popupRoot,
+    { apiBase: 'http://127.0.0.1:5000', nonce: 'nonce', theme: 'light', resident: true, hidden: false },
+    () => true
+  )
+  assert.ok(winLaunch)
+  assert.equal(winLaunch?.command, path.join(popupRoot, 'wb2api-popup.exe'))
+  assert.deepEqual(winLaunch?.args, [
+    '--api',
+    'http://127.0.0.1:5000',
+    '--nonce',
+    'nonce',
+    '--theme',
+    'light',
+    '--resident'
+  ])
+  assert.equal(
+    buildPopupLaunch(
+      'win32',
+      popupRoot,
+      { apiBase: 'http://127.0.0.1:5000', nonce: 'nonce', theme: 'light', resident: true, hidden: false },
+      () => false
+    ),
+    null
+  )
+  assert.equal(
+    buildPopupLaunch(
+      'linux',
+      popupRoot,
+      { apiBase: 'http://127.0.0.1:5000', nonce: 'nonce', theme: 'light', resident: true, hidden: false },
+      () => true
+    ),
+    null
+  )
 })
