@@ -31,11 +31,15 @@ const STATUS_BAR_HEIGHT = 24
 const EDGE_MARGIN = 8
 const CORNER_RADIUS = 14
 const POLL_INTERVAL_SEC = 0.15
+const DISMISS_POLL_INTERVAL_SEC = 0.04
 const MAX_POLL_FAILURES = 10
 const SHOW_FADE_SEC = 0.16
 const HIDE_FADE_SEC = 0.12
+const OUTSIDE_CLICK_GRACE_MS = 100
 const BLUR_GRACE_MS = 320
 const TOGGLE_REOPEN_GUARD_MS = 260
+const STATUS_BAR_REOPEN_GUARD_MS = 750
+const OUTSIDE_REOPEN_GUARD_MS = 180
 
 function logLine(message) {
   try {
@@ -287,6 +291,7 @@ function run(argv) {
   webView.loadHTMLStringBaseURL(html, $.NSURL.URLWithString(opts.api + '/__wb2api_popup__'))
 
   let pollTimer = null
+  let dismissTimer = null
   let alive = true
   let seq = 0
   let failures = 0
@@ -294,8 +299,173 @@ function run(argv) {
   let everKey = false
   let shownAt = 0
   let lastHideAt = 0
+  let reopenGuardMs = TOGGLE_REOPEN_GUARD_MS
+  let lastMouseButtons = 0
+  let lastClickCounters = null
+  let openedFrontPid = 0
   let currentTheme = opts.theme
   let currentSize = { width: frame.width, height: frame.height }
+
+  const selfPid = (function () {
+    try {
+      const info = $.NSProcessInfo.processInfo
+      return Number(typeof info.processIdentifier === 'function' ? info.processIdentifier() : info.processIdentifier) || 0
+    } catch (e) {
+      return 0
+    }
+  })()
+
+  function readClickCounters() {
+    try {
+      // kCGEventSourceStateCombinedSessionState (0) covers both physical HID and synthetic clicks
+      // kCGEventLeftMouseDown (1), kCGEventRightMouseDown (3), kCGEventOtherMouseDown (25)
+      return {
+        l: Number($.CGEventSourceCounterForEventType(0, 1)),
+        r: Number($.CGEventSourceCounterForEventType(0, 3)),
+        o: Number($.CGEventSourceCounterForEventType(0, 25))
+      }
+    } catch (e) {
+      return null
+    }
+  }
+
+  function currentPressedMouseButtons() {
+    try {
+      const val = typeof $.NSEvent.pressedMouseButtons === 'function'
+        ? $.NSEvent.pressedMouseButtons()
+        : $.NSEvent.pressedMouseButtons
+      return Number(val || 0)
+    } catch (e) {
+      return 0
+    }
+  }
+
+  function currentMouseLocation() {
+    try {
+      const pt = typeof $.NSEvent.mouseLocation === 'function'
+        ? $.NSEvent.mouseLocation()
+        : $.NSEvent.mouseLocation
+      if (!pt) return null
+      return { x: Number(pt.x || 0), y: Number(pt.y || 0) }
+    } catch (e) {
+      return null
+    }
+  }
+
+  function currentWindowFrame() {
+    try {
+      const f = typeof win.frame === 'function' ? win.frame() : win.frame
+      const rect = readRect(f)
+      if (rect.width > 0 && rect.height > 0) return rect
+    } catch (e) {}
+    return null
+  }
+
+  function frontmostAppPid() {
+    try {
+      const ws = $.NSWorkspace.sharedWorkspace
+      const front = ws ? ws.frontmostApplication : null
+      if (!front) return 0
+      const pid = typeof front.processIdentifier === 'function'
+        ? front.processIdentifier()
+        : front.processIdentifier
+      return Number(pid || 0)
+    } catch (e) {
+      return 0
+    }
+  }
+
+  function stopDismissMonitor() {
+    try {
+      if (dismissTimer) dismissTimer.invalidate()
+    } catch (e) {}
+    dismissTimer = null
+  }
+
+  function checkDismissOnOutsideAction() {
+    if (!alive || !isShown) return
+    const now = Date.now()
+
+    // 1. Primary: detect any new mouse/trackpad click outside the popup card.
+    // CGEventSourceCounterForEventType catches even sub-10ms trackpad tap-to-click
+    // between timer ticks; NSEvent.pressedMouseButtons handles held presses. Both
+    // require zero Accessibility permissions and work for non-activating NSPanels.
+    const buttons = currentPressedMouseButtons()
+    const newlyPressed = buttons & ~lastMouseButtons
+    lastMouseButtons = buttons
+
+    const counters = readClickCounters()
+    const counterChanged = !!(
+      counters &&
+      lastClickCounters &&
+      (counters.l !== lastClickCounters.l ||
+        counters.r !== lastClickCounters.r ||
+        counters.o !== lastClickCounters.o)
+    )
+    if (counters) lastClickCounters = counters
+
+    if ((newlyPressed !== 0 || counterChanged) && now - shownAt >= OUTSIDE_CLICK_GRACE_MS) {
+      const pt = currentMouseLocation()
+      const rect = currentWindowFrame()
+      if (pt && rect) {
+        const inside =
+          pt.x >= rect.x &&
+          pt.x <= rect.x + rect.width &&
+          pt.y >= rect.y &&
+          pt.y <= rect.y + rect.height
+        if (!inside) {
+          const inStatusBarBand =
+            pt.y < rect.y &&
+            pt.y >= rect.y - STATUS_BAR_HEIGHT - EDGE_MARGIN - 16 &&
+            pt.x >= rect.x - 40 &&
+            pt.x <= rect.x + rect.width + 120
+          reopenGuardMs = inStatusBarBand ? STATUS_BAR_REOPEN_GUARD_MS : OUTSIDE_REOPEN_GUARD_MS
+          hideWindow()
+          return
+        }
+      }
+    }
+
+    // 2. Secondary: hide if user switches to another application (e.g. Cmd+Tab).
+    if (now - shownAt >= BLUR_GRACE_MS && openedFrontPid > 0) {
+      const frontPid = frontmostAppPid()
+      if (frontPid > 0 && frontPid !== openedFrontPid && frontPid !== selfPid) {
+        reopenGuardMs = OUTSIDE_REOPEN_GUARD_MS
+        hideWindow()
+        return
+      }
+    }
+
+    // 3. Fallback: hide if the panel previously gained key focus and then lost it.
+    const keyNow = windowIsKey()
+    if (keyNow) {
+      everKey = true
+    } else if (everKey && now - shownAt > BLUR_GRACE_MS) {
+      reopenGuardMs = TOGGLE_REOPEN_GUARD_MS
+      hideWindow()
+    }
+  }
+
+  function startDismissMonitor() {
+    stopDismissMonitor()
+    lastMouseButtons = currentPressedMouseButtons()
+    lastClickCounters = readClickCounters()
+    openedFrontPid = frontmostAppPid()
+    try {
+      const op = $.NSBlockOperation.blockOperationWithBlock(function () {
+        checkDismissOnOutsideAction()
+      })
+      dismissTimer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+        DISMISS_POLL_INTERVAL_SEC,
+        op,
+        'main',
+        null,
+        true
+      )
+    } catch (e) {
+      dismissTimer = null
+    }
+  }
 
   function applyTheme(theme) {
     try {
@@ -355,13 +525,14 @@ function run(argv) {
     isShown = true
     everKey = false
     shownAt = Date.now()
+    startDismissMonitor()
     try {
       win.setAlphaValue(0)
       win.makeKeyAndOrderFront(null)
       // Nonactivating panel: do not activate the accessory app; the panel can
       // become key on its own while Orca's main window stays active.
       try {
-        win.makeKey()
+        win.makeKeyWindow()
       } catch (e0) {}
       try {
         win.makeFirstResponder(webView)
@@ -378,6 +549,7 @@ function run(argv) {
   function quit() {
     if (!alive) return
     alive = false
+    stopDismissMonitor()
     try {
       if (pollTimer) pollTimer.invalidate()
     } catch (e) {}
@@ -394,6 +566,7 @@ function run(argv) {
     isShown = false
     everKey = false
     lastHideAt = Date.now()
+    stopDismissMonitor()
     let animated = false
     try {
       animateAlpha(0)
@@ -449,11 +622,13 @@ function run(argv) {
         return
       }
       if (ev.type === 'hide') {
+        reopenGuardMs = OUTSIDE_REOPEN_GUARD_MS
         hideWindow()
       } else if (ev.type === 'toggle') {
         if (isShown) {
+          reopenGuardMs = TOGGLE_REOPEN_GUARD_MS
           hideWindow()
-        } else if (Date.now() - lastHideAt >= TOGGLE_REOPEN_GUARD_MS) {
+        } else if (Date.now() - lastHideAt >= reopenGuardMs) {
           showWindow()
         }
       }
@@ -464,14 +639,8 @@ function run(argv) {
       failures = 0
     }
 
-    if (isShown) {
-      const keyNow = windowIsKey()
-      if (keyNow) {
-        everKey = true
-      } else if (everKey && Date.now() - shownAt > BLUR_GRACE_MS) {
-        // Clicking anywhere outside (Orca, another app, the desktop) hides the card.
-        hideWindow()
-      }
+    if (isShown && !dismissTimer) {
+      checkDismissOnOutsideAction()
     }
   }
 

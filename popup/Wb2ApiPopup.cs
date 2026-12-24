@@ -6,6 +6,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -39,14 +40,67 @@ namespace Wb2ApiPopup
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT { public int X, Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        public const int WH_MOUSE_LL = 14;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_RBUTTONDOWN = 0x0204;
+        public const int WM_MBUTTONDOWN = 0x0207;
+        public const int WM_XBUTTONDOWN = 0x020B;
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        // Non-blocking foreground activation (never calls AttachThreadInput, which
+        // could deadlock the UI thread and starve WH_MOUSE_LL if another app hangs).
+        public static void TryBringToFront(IntPtr ownHwnd)
+        {
+            if (ownHwnd == IntPtr.Zero) return;
+            BringWindowToTop(ownHwnd);
+            SetForegroundWindow(ownHwnd);
+        }
+
         [DllImport("user32.dll")]
         private static extern IntPtr GetDC(IntPtr hwnd);
         [DllImport("user32.dll")]
         private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
         [DllImport("user32.dll")]
         private static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
-        [StructLayout(LayoutKind.Sequential)]
-        private struct POINT { public int X, Y; }
         [DllImport("user32.dll")]
         private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
         [DllImport("gdi32.dll")]
@@ -221,7 +275,20 @@ namespace Wb2ApiPopup
         private double _pinnedLeftDip = double.NaN;
         private double _pinnedBottomDip = double.NaN;
         private Rect _hostWorkArea;
-        private long _lastHideTick;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private long _lastShowMs = -10000;
+        private long _lastHideMs = -10000;
+        private int _reopenGuardMs = 260;
+
+        // Global low-level mouse hook active ONLY while the popover is shown,
+        // guaranteeing immediate click-outside dismissal even if Windows foreground
+        // lock prevented Activate() from taking focus.
+        private IntPtr _mouseHookId = IntPtr.Zero;
+        private NativeMethods.LowLevelMouseProc _mouseHookProc;
+        private NativeMethods.RECT _cardScreenRectPx;
+        private bool _hasCardScreenRect;
+        private NativeMethods.RECT _hostStatusBarRectPx;
+        private bool _hasHostStatusBarRect;
 
         private TextBox _endpointBox;
         private PasswordBox _tokenBox;
@@ -288,12 +355,17 @@ namespace Wb2ApiPopup
             {
                 if (_isShown && !_isAnimatingOut)
                 {
+                    _reopenGuardMs = 320;
                     HideSmooth();
                 }
             };
 
+            LocationChanged += (s, e) => UpdateCardScreenRect();
+            SizeChanged += (s, e) => UpdateCardScreenRect();
+
             Closed += (s, e) =>
             {
+                UninstallMouseHook();
                 _cts.Cancel();
                 if (_tickTimer != null) _tickTimer.Stop();
             };
@@ -438,15 +510,15 @@ namespace Wb2ApiPopup
                     }
                     if (type == "toggle")
                     {
-                        // Guard against click-on-status-bar closing via Deactivated 50ms earlier
-                        long nowTick = Environment.TickCount;
+                        // Guard against click-on-status-bar closing via mouse hook / Deactivated earlier
+                        long nowMs = _clock.ElapsedMilliseconds;
                         if (_isShown && !_isAnimatingOut)
                         {
                             HideSmooth();
                         }
-                        else if (unchecked(nowTick - _lastHideTick) < 260)
+                        else if (nowMs - _lastHideMs < _reopenGuardMs)
                         {
-                            // User clicked the status bar item to close it, and Deactivated already hid it
+                            // User clicked the status bar item to close it, and outside-click / Deactivated already hid it
                             return;
                         }
                         else
@@ -519,6 +591,16 @@ namespace Wb2ApiPopup
                     _orcaDark = NativeMethods.StatusBarIsDark(fg, dpiY);
                     ApplyThemeIfChanged(_themeMode);
                 }
+                int barHeightPx = Math.Max(28, (int)Math.Round(36 * dpiY));
+                _hostStatusBarRectPx = new NativeMethods.RECT
+                {
+                    Left = rect.Left,
+                    Top = rect.Bottom - barHeightPx,
+                    Right = rect.Right,
+                    Bottom = rect.Bottom + 8
+                };
+                _hasHostStatusBarRect = true;
+
                 double winLeft = rect.Left / dpiX;
                 double winBottom = rect.Bottom / dpiY;
                 // _outerHost has 14px shadow padding: card left sits 8px inside Orca's left edge,
@@ -528,9 +610,138 @@ namespace Wb2ApiPopup
             }
             else
             {
+                _hasHostStatusBarRect = false;
                 _pinnedLeftDip = _hostWorkArea.Left + 8 - 14;
                 _pinnedBottomDip = _hostWorkArea.Bottom - 24 - 8 + 14;
             }
+        }
+
+        private void UpdateCardScreenRect()
+        {
+            try
+            {
+                if (!IsVisible || ActualWidth <= 28 || ActualHeight <= 28)
+                {
+                    return;
+                }
+                // Compute against the Window (not _card) so _slideTransform's enter/exit
+                // animation never shifts the hit-test rectangle by 8px.
+                const double pad = 14.0;
+                Point tl = PointToScreen(new Point(pad, pad));
+                Point br = PointToScreen(new Point(ActualWidth - pad, ActualHeight - pad));
+                _cardScreenRectPx = new NativeMethods.RECT
+                {
+                    Left = (int)Math.Floor(tl.X),
+                    Top = (int)Math.Floor(tl.Y),
+                    Right = (int)Math.Ceiling(br.X),
+                    Bottom = (int)Math.Ceiling(br.Y)
+                };
+                _hasCardScreenRect = _cardScreenRectPx.Right > _cardScreenRectPx.Left &&
+                                     _cardScreenRectPx.Bottom > _cardScreenRectPx.Top;
+            }
+            catch
+            {
+                try
+                {
+                    IntPtr ownHwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                    NativeMethods.RECT wr;
+                    if (ownHwnd != IntPtr.Zero && NativeMethods.GetWindowRect(ownHwnd, out wr))
+                    {
+                        _cardScreenRectPx = new NativeMethods.RECT
+                        {
+                            Left = wr.Left + 14,
+                            Top = wr.Top + 14,
+                            Right = wr.Right - 14,
+                            Bottom = wr.Bottom - 14
+                        };
+                        _hasCardScreenRect = _cardScreenRectPx.Right > _cardScreenRectPx.Left &&
+                                             _cardScreenRectPx.Bottom > _cardScreenRectPx.Top;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static bool PointInRect(NativeMethods.POINT pt, NativeMethods.RECT r)
+        {
+            return pt.X >= r.Left && pt.X <= r.Right && pt.Y >= r.Top && pt.Y <= r.Bottom;
+        }
+
+        private void InstallMouseHook()
+        {
+            if (_mouseHookId != IntPtr.Zero) return;
+            try
+            {
+                if (_mouseHookProc == null)
+                {
+                    _mouseHookProc = MouseHookCallback;
+                }
+                IntPtr hMod = IntPtr.Zero;
+                using (var curProc = Process.GetCurrentProcess())
+                using (var curMod = curProc.MainModule)
+                {
+                    if (curMod != null)
+                    {
+                        hMod = NativeMethods.GetModuleHandle(curMod.ModuleName);
+                    }
+                }
+                _mouseHookId = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _mouseHookProc, hMod, 0);
+            }
+            catch
+            {
+                _mouseHookId = IntPtr.Zero;
+            }
+        }
+
+        private void UninstallMouseHook()
+        {
+            if (_mouseHookId == IntPtr.Zero) return;
+            try
+            {
+                NativeMethods.UnhookWindowsHookEx(_mouseHookId);
+            }
+            catch { }
+            _mouseHookId = IntPtr.Zero;
+        }
+
+        private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && _isShown && !_isAnimatingOut && _hasCardScreenRect)
+            {
+                int msg = wParam.ToInt32();
+                if (msg == NativeMethods.WM_LBUTTONDOWN ||
+                    msg == NativeMethods.WM_RBUTTONDOWN ||
+                    msg == NativeMethods.WM_MBUTTONDOWN ||
+                    msg == NativeMethods.WM_XBUTTONDOWN)
+                {
+                    long elapsed = _clock.ElapsedMilliseconds - _lastShowMs;
+                    if (elapsed >= 120)
+                    {
+                        // Use GetCursorPos so cursor coordinates share this process's exact
+                        // DPI-awareness space with PointToScreen / GetWindowRect on mixed-DPI monitors.
+                        NativeMethods.POINT pt;
+                        if (!NativeMethods.GetCursorPos(out pt))
+                        {
+                            var info = (NativeMethods.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(NativeMethods.MSLLHOOKSTRUCT));
+                            pt = info.pt;
+                        }
+                        if (!PointInRect(pt, _cardScreenRectPx))
+                        {
+                            bool inStatusBar = _hasHostStatusBarRect && PointInRect(pt, _hostStatusBarRectPx);
+                            int guardMs = inStatusBar ? 750 : 160;
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                if (_isShown && !_isAnimatingOut)
+                                {
+                                    _reopenGuardMs = guardMs;
+                                    HideSmooth();
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
+            return NativeMethods.CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
         }
 
         private void ShowAtCursorSmooth()
@@ -552,11 +763,17 @@ namespace Wb2ApiPopup
             if (!IsVisible) Show();
             UpdateLayout();
             AnchorAboveStoredPoint();
+            UpdateCardScreenRect();
 
             _isShown = true;
+            _lastShowMs = _clock.ElapsedMilliseconds;
             if (_tickTimer != null) _tickTimer.Start();
+
+            IntPtr ownHwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            NativeMethods.TryBringToFront(ownHwnd);
             Activate();
             Focus();
+            InstallMouseHook();
 
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             var dur = TimeSpan.FromMilliseconds(140);
@@ -568,6 +785,7 @@ namespace Wb2ApiPopup
                 if (_isShown && !_isAnimatingOut)
                 {
                     _outerHost.CacheMode = null; // Crisp native ClearType text at rest
+                    UpdateCardScreenRect();
                 }
             };
 
@@ -580,7 +798,8 @@ namespace Wb2ApiPopup
             if (!_isShown || _isAnimatingOut) return;
             _isAnimatingOut = true;
             _isShown = false;
-            _lastHideTick = Environment.TickCount;
+            _lastHideMs = _clock.ElapsedMilliseconds;
+            UninstallMouseHook();
             if (_tickTimer != null) _tickTimer.Stop();
 
             _outerHost.CacheMode = _animCache;
@@ -628,6 +847,7 @@ namespace Wb2ApiPopup
 
             Left = Math.Round(left);
             Top = Math.Round(top);
+            UpdateCardScreenRect();
         }
 
         private async Task LoadStateAsync(string path, string method, object payload)
