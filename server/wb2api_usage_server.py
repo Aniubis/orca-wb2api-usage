@@ -13,6 +13,7 @@ Environment variables:
   WB2API_HEALTHZ_URL   (optional) Default: http://127.0.0.1:7863/healthz
   WB2API_SOURCE_NAME   (optional) Display hostname shown in the popup header
   WB2API_USAGE_PATH    (optional) Default: /wb2api-usage
+  WB2API_SPENDING_WINDOW_SEC (optional) Default: 1800
   LISTEN_HOST          (optional) Default: 127.0.0.1
   LISTEN_PORT          (optional) Default: 8086
 """
@@ -39,6 +40,10 @@ SOURCE_NAME = os.environ.get("WB2API_SOURCE_NAME", "").strip() or socket.gethost
 USAGE_PATH = os.environ.get("WB2API_USAGE_PATH", "/wb2api-usage").strip() or "/wb2api-usage"
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1").strip()
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "8086"))
+
+SPENDING_WINDOW_SEC = int(os.environ.get("WB2API_SPENDING_WINDOW_SEC") or 1800)
+_ACTIVITY_LOCK = threading.Lock()
+_ACTIVITY = {}
 
 _CST_TZ = timezone(timedelta(hours=8))
 _ISO_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$")
@@ -109,6 +114,38 @@ def _format_duration_zh(seconds):
     return "%d分钟" % max(1, mins)
 
 
+def _activity_timestamp(raw):
+    try:
+        value = _parse_iso_ts(raw) or float(raw)
+        if value > 0:
+            return int(value if value >= 1e12 else value * 1000)
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _balance(st):
+    remaining = max(0.0, float(st.get("credits") or 0))
+    total = max(remaining, float(st.get("credits_total") or 0))
+    return remaining, total
+
+
+def _track_activity(uid, st, remaining, total, now_ms):
+    prev_rem, prev_total, spent_at, delta = _ACTIVITY.get(uid, (remaining, total, None, None))
+    increase = (total - remaining) - (prev_total - prev_rem)
+    decrease = prev_rem - remaining if total >= prev_total - 0.001 else 0
+    if increase > 0.001 or decrease > 0.001:
+        spent_at = now_ms
+        delta = round(max(increase, decrease), 2)
+    for key in ("last_used_at", "last_request_at", "last_success_at", "last_call_at"):
+        timestamp = _activity_timestamp(st.get(key))
+        if timestamp and timestamp > (spent_at or 0):
+            spent_at, delta = timestamp, None
+    _ACTIVITY[uid] = (remaining, total, spent_at, delta)
+    active = spent_at is not None and now_ms - spent_at <= SPENDING_WINDOW_SEC * 1000
+    return active, spent_at, delta
+
+
 def read_wb2api_usage():
     now_ts = time.time()
     today_cst = datetime.fromtimestamp(now_ts, _CST_TZ).strftime("%Y-%m-%d")
@@ -144,10 +181,19 @@ def read_wb2api_usage():
             continue
 
     state_path = os.path.join(WB2API_DATA_DIR, "data", "state.json")
-    with open(state_path, "r", encoding="utf-8") as f:
-        state_doc = json.load(f)
-
-    raw_accounts = state_doc.get("accounts") if isinstance(state_doc.get("accounts"), dict) else {}
+    # Serialize reads with updates so concurrent requests cannot replay older balances.
+    with _ACTIVITY_LOCK:
+        with open(state_path, "r", encoding="utf-8") as f:
+            state_doc = json.load(f)
+        raw_accounts = state_doc.get("accounts") if isinstance(state_doc.get("accounts"), dict) else {}
+        now_ms = int(time.time() * 1000)
+        activity = {}
+        for uid, st in raw_accounts.items():
+            if isinstance(st, dict):
+                remaining, total = _balance(st)
+                activity[uid] = _track_activity(uid, st, remaining, total, now_ms)
+        for uid in _ACTIVITY.keys() - raw_accounts.keys():
+            del _ACTIVITY[uid]
     all_uids = sorted(set(list(raw_accounts.keys()) + list(auth_meta.keys())))
 
     accounts = []
@@ -163,10 +209,7 @@ def read_wb2api_usage():
         name = meta.get("nickname") or short_id
         domain = meta.get("realm") or "cn"
 
-        remaining = max(0.0, float(st.get("credits") or 0))
-        total = max(0.0, float(st.get("credits_total") or 0))
-        if total < remaining:
-            total = remaining
+        remaining, total = _balance(st)
         used = max(0.0, total - remaining)
         rem_pct = round((remaining / total) * 100.0, 1) if total > 0 else 0.0
         used_pct = round((used / total) * 100.0, 1) if total > 0 else 0.0
@@ -210,7 +253,11 @@ def read_wb2api_usage():
         agg_total += total
         agg_used += used
 
+        active, spent_at, delta = activity.get(uid, (False, None, None))
         accounts.append({
+            "is_spending": active,
+            "last_spent_at": spent_at,
+            "last_spent_delta": delta,
             "id": short_id,
             "name": name,
             "domain": domain,
@@ -247,6 +294,7 @@ def read_wb2api_usage():
         "source": SOURCE_NAME,
         "summary": {
             "total_accounts": len(accounts),
+            "spending_accounts": sum(a["is_spending"] for a in accounts),
             "healthy_accounts": healthy_count,
             "remaining": round(agg_remaining, 2),
             "total": round(agg_total, 2),

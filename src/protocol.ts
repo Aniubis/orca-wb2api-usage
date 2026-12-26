@@ -20,11 +20,15 @@ export interface Wb2ApiAccountQuota {
   checkinToday: boolean | null
   checkinStreak: number | null
   keepaliveEnabled: boolean | null
+  isSpending: boolean
+  lastSpentAt: number | null
+  lastSpentDelta: number | null
   lastError: string | null
 }
 
 export interface Wb2ApiUsageSummary {
   totalAccounts: number
+  spendingAccounts: number
   healthyAccounts: number
   remaining: number
   total: number
@@ -48,6 +52,7 @@ export interface Wb2ApiPluginState {
   displayMode: DisplayMode
   popupTheme: PopupTheme
   refreshIntervalSec: number
+  spendingWindowMinutes: number
   warningThresholdPercent: number
   snapshot: Wb2ApiUsageSnapshot | null
   error: string | null

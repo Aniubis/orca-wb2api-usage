@@ -2,7 +2,7 @@
 import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { buildPopupLaunch, normalizeUsagePayload, resolveOrcaUserDataDir } from './worker'
+import { applySpendingActivity, buildPopupLaunch, normalizeUsagePayload, resolveOrcaUserDataDir } from './worker'
 
 test('normalizes snake_case payload from quota endpoint', () => {
   const snap = normalizeUsagePayload(
@@ -37,6 +37,108 @@ test('normalizes snake_case payload from quota endpoint', () => {
   assert.equal(snap.summary.usedPercent, 15.6)
   assert.equal(snap.summary.healthyAccounts, 1)
   assert.equal(snap.accounts[0]?.checkinStreak, 14)
+})
+
+const now = 1797615863000
+const windowMs = 30 * 60000
+function balance(remaining: number, total = 100) {
+  return normalizeUsagePayload({ accounts: [{ id: 'a', remaining, total }] }, 'test', now)
+}
+
+test('tracks real spending and rounds the observed deduction', () => {
+  const initial = applySpendingActivity(balance(90), {}, now, windowMs)
+  assert.equal(initial.snapshot.summary.spendingAccounts, 0)
+  const next = applySpendingActivity(balance(71.876), initial.nextActivity, now + 1, windowMs)
+  assert.equal(next.snapshot.summary.spendingAccounts, 1)
+  assert.equal(next.snapshot.accounts[0]?.lastSpentAt, now + 1)
+  assert.equal(next.snapshot.accounts[0]?.lastSpentDelta, 18.12)
+  assert.equal(initial.nextActivity.a?.lastSpentAt, null)
+})
+
+test('ignores expiration and counts only actual usage during simultaneous expiry', () => {
+  const prev = applySpendingActivity(balance(90), {}, now, windowMs).nextActivity
+  const expired = applySpendingActivity(balance(70, 80), prev, now + 1, windowMs)
+  assert.equal(expired.snapshot.accounts[0]?.isSpending, false)
+  assert.equal(expired.snapshot.accounts[0]?.lastSpentAt, null)
+  const mixed = applySpendingActivity(balance(65, 80), prev, now + 1, windowMs)
+  assert.equal(mixed.snapshot.accounts[0]?.lastSpentDelta, 5)
+})
+
+test('expires activity after the inclusive window and retains history until removed for seven days', () => {
+  const prev = applySpendingActivity(balance(90), {}, now - 1, windowMs).nextActivity
+  const live = applySpendingActivity(balance(80), prev, now, windowMs).nextActivity
+  const edge = applySpendingActivity(balance(80), live, now + windowMs, windowMs)
+  assert.equal(edge.snapshot.accounts[0]?.isSpending, true)
+  const idle = applySpendingActivity(balance(80), live, now + windowMs + 1, windowMs)
+  assert.equal(idle.snapshot.summary.spendingAccounts, 0)
+  assert.equal(idle.snapshot.accounts[0]?.lastSpentAt, now)
+  assert.equal(idle.snapshot.accounts[0]?.lastSpentDelta, 10)
+  const empty = normalizeUsagePayload({}, 'test')
+  assert.ok(applySpendingActivity(empty, live, now + 86400000, windowMs).nextActivity.a)
+  assert.equal(applySpendingActivity(empty, live, now + 8 * 86400000, windowMs).nextActivity.a, undefined)
+})
+
+test('cache hydration ignores stale flags and balance differences without changing stored timestamps', () => {
+  const prev = applySpendingActivity(balance(90), {}, now - 1, windowMs).nextActivity
+  const live = applySpendingActivity(balance(80), prev, now, windowMs)
+  const cached = normalizeUsagePayload({
+    accounts: [{ id: 'a', remaining: 70, total: 100, isSpending: true }]
+  }, 'test')
+  const hydrated = applySpendingActivity(cached, live.nextActivity, now + windowMs + 1, windowMs, false)
+  assert.equal(hydrated.snapshot.accounts[0]?.isSpending, false)
+  assert.equal(hydrated.snapshot.accounts[0]?.lastSpentAt, now)
+  assert.deepEqual(hydrated.nextActivity, live.nextActivity)
+})
+
+test('merges server activity flags and timestamps without replacing newer history', () => {
+  const input = normalizeUsagePayload({
+    summary: { spending_accounts: 2 },
+    accounts: [
+      { id: 'a', last_spent_at: now / 1000, last_spent_delta: 18 },
+      { id: 'b', is_spending: true, lastUsedAt: now - windowMs - 1 },
+      { id: 'c', last_used_at: now / 1000 - 3600 }
+    ]
+  }, 'test')
+  assert.equal(input.summary.spendingAccounts, 2)
+  const result = applySpendingActivity(input, {}, now, windowMs)
+  assert.equal(result.snapshot.accounts[0]?.lastSpentAt, now)
+  assert.equal(result.snapshot.accounts[1]?.isSpending, true)
+  assert.equal(result.snapshot.summary.spendingAccounts, 2)
+  const older = normalizeUsagePayload({ accounts: [{ id: 'a', lastSpentAt: now - 1, lastSpentDelta: 1 }] }, 'test')
+  const again = applySpendingActivity(older, result.nextActivity, now + 1, windowMs)
+  assert.equal(again.snapshot.accounts[0]?.lastSpentDelta, 18)
+})
+
+test('two refreshes persist activity for only the spending account', async () => {
+  const originalFetch = globalThis.fetch
+  let remaining = 90
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    accounts: [{ id: 'a', remaining, total: 100 }, { id: 'b', remaining: 60, total: 100 }]
+  }))
+  try {
+    const host = mockHost({
+      settings: { endpointUrl: 'https://demo.example.com/usage', spendingWindowMinutes: 2 },
+      secrets: { usageToken: 'test-token' }
+    })
+    const worker = await mountWorker(main, { host })
+    try {
+      const first = await worker.request('usage.refresh')
+      assert.equal(first.snapshot?.summary.spendingAccounts, 0)
+      assert.equal(first.spendingWindowMinutes, 5)
+      remaining = 72
+      const second = await worker.request('usage.refresh')
+      assert.equal(second.snapshot?.summary.spendingAccounts, 1)
+      assert.equal(second.snapshot?.accounts[0].isSpending, true)
+      assert.equal(second.snapshot?.accounts[1].isSpending, false)
+      const saved = host.data().storage.accountActivity as Record<string, { lastSpentDelta: number | null }>
+      assert.equal(saved.a?.lastSpentDelta, 18)
+      assert.equal(saved.b?.lastSpentDelta, null)
+    } finally {
+      await worker.deactivate()
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test('reports unconfigured when endpoint or token is missing', async () => {

@@ -8,6 +8,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -165,6 +166,7 @@ namespace Wb2ApiPopup
         public Brush TextMuted;
         public Brush TrackBg;
         public Brush FillNormal;
+        public Brush FillActive, ActiveBackground, ActiveForeground;
         public Brush FillGood;
         public Brush FillWarn;
         public Brush FillDanger;
@@ -197,6 +199,7 @@ namespace Wb2ApiPopup
                     TextMuted = B("#9CA3AF"),
                     TrackBg = B("#374151"),
                     FillNormal = B("#9CA3AF"),
+                    FillActive = B("#34D399"), ActiveBackground = B("#153F35"), ActiveForeground = B("#6EE7B7"),
                     FillGood = B("#9CA3AF"),
                     FillWarn = B("#FBBF24"),
                     FillDanger = B("#F87171"),
@@ -219,6 +222,7 @@ namespace Wb2ApiPopup
                 TextMuted = B("#6B7280"),
                 TrackBg = B("#E8EAEE"),
                 FillNormal = B("#B5BAC4"),
+                FillActive = B("#10B981"), ActiveBackground = B("#D1FAE5"), ActiveForeground = B("#047857"),
                 FillGood = B("#B5BAC4"),
                 FillWarn = B("#F59E0B"),
                 FillDanger = B("#EF4444"),
@@ -269,7 +273,15 @@ namespace Wb2ApiPopup
         private bool _isShown;
         private bool _isAnimatingOut;
         private bool _configExpanded;
+        private bool _poolExpanded;
+        private string _expandedPoolAccountId;
         private string _expandedAccountId;
+        private readonly ScrollViewer _accountScroll = new ScrollViewer
+        {
+            MaxHeight = 460,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
         private string _inlineNotice;
         private bool _inlineNoticeIsError;
         private double _pinnedLeftDip = double.NaN;
@@ -959,12 +971,8 @@ namespace Wb2ApiPopup
 
                 if (accounts.Count > 0)
                 {
-                    foreach (var item in accounts)
-                    {
-                        var acc = item as Dictionary<string, object>;
-                        if (acc == null) continue;
-                        _contentHost.Children.Add(BuildAccountRow(acc, displayMode));
-                    }
+                    _accountScroll.Content = BuildHome(accounts.OfType<Dictionary<string, object>>().ToList(), summary, displayMode);
+                    _contentHost.Children.Add(_accountScroll);
                 }
                 else if (summary != null)
                 {
@@ -1085,7 +1093,75 @@ namespace Wb2ApiPopup
             return grid;
         }
 
-        private UIElement BuildAccountRow(Dictionary<string, object> acc, string displayMode)
+        private static string RelativeTime(double ms)
+        {
+            double seconds = Math.Max(0, (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds - ms / 1000);
+            if (seconds < 60) return (int)seconds + " 秒前";
+            if (seconds < 3600) return (int)(seconds / 60) + " 分钟前";
+            if (seconds < 86400) return (int)(seconds / 3600) + " 小时前";
+            return (int)(seconds / 86400) + " 天前";
+        }
+
+        private static string Expiry(Dictionary<string, object> acc)
+        {
+            var text = GetStr(acc, "resetText");
+            var ms = GetDouble(acc, "resetAt");
+            if (!string.IsNullOrEmpty(text) || ms <= 0) return text;
+            return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ms).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        }
+
+        private UIElement BuildHome(List<Dictionary<string, object>> accounts, Dictionary<string, object> summary, string mode)
+        {
+            if (accounts.Count == 1) return BuildAccountRow(accounts[0], mode);
+            var home = new StackPanel();
+            var pool = summary != null
+                ? new Dictionary<string, object>(summary)
+                : new Dictionary<string, object>();
+            pool["id"] = "pool";
+            pool["name"] = "全部账号 (" + accounts.Count + ")";
+            pool["totalAccounts"] = accounts.Count;
+            int healthyCount = (int)Math.Round(GetDouble(pool, "healthyAccounts"));
+            if (!pool.ContainsKey("healthyAccounts"))
+            {
+                healthyCount = accounts.Count(a => GetStr(a, "status") == "healthy");
+                pool["healthyAccounts"] = healthyCount;
+            }
+            if (healthyCount == 0) pool["status"] = "error";
+            else if (healthyCount < accounts.Count) pool["status"] = "cooldown";
+            else pool["status"] = "healthy";
+
+            var first = accounts.Where(a => GetDouble(a, "resetAt") > 0 || !string.IsNullOrEmpty(GetStr(a, "resetText")))
+                .OrderBy(a => GetDouble(a, "resetAt") > 0 ? GetDouble(a, "resetAt") : double.MaxValue).FirstOrDefault();
+            if (first != null) pool["resetText"] = GetStr(first, "name") + " · " + Expiry(first);
+            home.Children.Add(BuildAccountRow(pool, mode, true));
+            if (_poolExpanded)
+                foreach (var a in accounts) home.Children.Add(BuildAccountRow(a, mode, false, true));
+
+            var recent = accounts.OrderByDescending(a => GetDouble(a, "lastSpentAt")).ToList();
+            var active = recent.Where(a => GetBool(a, "isSpending")).ToList();
+            if (active.Count > 0)
+            {
+                int winMin = (int)Math.Round(GetDouble(_state, "spendingWindowMinutes"));
+                if (winMin <= 0) winMin = 30;
+                var header = new DockPanel { Margin = new Thickness(16, 7, 16, 0) };
+                header.Children.Add(new TextBlock { Text = "正在走积分", FontSize = 12, Foreground = _theme.TextMuted });
+                header.Children.Add(new TextBlock { Text = "近 " + winMin + " 分钟",
+                    FontSize = 12, Foreground = _theme.TextMuted, TextAlignment = TextAlignment.Right });
+                home.Children.Add(header);
+                foreach (var a in active) home.Children.Add(BuildAccountRow(a, mode));
+            }
+            else if (recent.Count > 0)
+            {
+                var at = GetDouble(recent[0], "lastSpentAt");
+                var hint = at > 0 ? "上次活跃：" + GetStr(recent[0], "name") + "（" + RelativeTime(at) + "）"
+                    : "消耗积分后将自动显示在此处";
+                home.Children.Add(new TextBlock { Text = "当前暂无正在走积分的账号 · " + hint, FontSize = 11.5,
+                    Foreground = _theme.TextMuted, Margin = new Thickness(16, 2, 16, 12), TextTrimming = TextTrimming.CharacterEllipsis });
+            }
+            return home;
+        }
+
+        private UIElement BuildAccountRow(Dictionary<string, object> acc, string displayMode, bool pool = false, bool nested = false)
         {
             var id = GetStr(acc, "id");
             var name = GetStr(acc, "name");
@@ -1096,25 +1172,22 @@ namespace Wb2ApiPopup
             var used = GetDouble(acc, "used");
             var remPct = GetDouble(acc, "remainingPercent");
             var usedPct = GetDouble(acc, "usedPercent");
-            var resetText = GetStr(acc, "resetText");
+            var resetText = Expiry(acc);
             var lastError = GetStr(acc, "lastError");
 
             double shownPct = displayMode == "used" ? usedPct : remPct;
-            bool isExpanded = _expandedAccountId == id;
-
-            string compactHint = "";
-            if (!string.IsNullOrEmpty(resetText))
-            {
-                int idx = resetText.IndexOf("后过期");
-                compactHint = idx > 0 ? resetText.Substring(0, idx) : resetText;
-            }
+            bool isExpanded = pool ? _poolExpanded : (nested ? _expandedPoolAccountId : _expandedAccountId) == id;
+            bool active = GetBool(acc, "isSpending");
+            var delta = GetDouble(acc, "lastSpentDelta");
+            var spentAt = GetDouble(acc, "lastSpentAt");
+            var deduction = delta > 0 ? " -" + delta.ToString("0.##") : "";
 
             var container = new StackPanel();
 
             var rowBorder = new Border
             {
-                Margin = new Thickness(6, 3, 6, 3),
-                Padding = new Thickness(10, 9, 10, 9),
+                Margin = nested ? new Thickness(14, 0, 6, 0) : new Thickness(6, 3, 6, 3),
+                Padding = nested ? new Thickness(10, 4, 10, 4) : new Thickness(10, 9, 10, 9),
                 CornerRadius = new CornerRadius(9),
                 Background = isExpanded ? _theme.RowHover : Brushes.Transparent,
                 Cursor = Cursors.Hand
@@ -1124,7 +1197,9 @@ namespace Wb2ApiPopup
             rowBorder.MouseLeave += (s, e) => rowBorder.Background = isExpanded ? _theme.RowHover : Brushes.Transparent;
             rowBorder.MouseLeftButtonUp += (s, e) =>
             {
-                _expandedAccountId = isExpanded ? null : id;
+                if (pool) _poolExpanded = !isExpanded;
+                else if (nested) _expandedPoolAccountId = isExpanded ? null : id;
+                else _expandedAccountId = isExpanded ? null : id;
                 Render();
                 UpdateLayout();
                 if (_isShown) AnchorAboveStoredPoint();
@@ -1160,40 +1235,50 @@ namespace Wb2ApiPopup
                 }
             };
             Grid.SetColumn(emblem, 0);
-            grid.Children.Add(emblem);
+            if (!nested) grid.Children.Add(emblem);
 
-            var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            titleStack.Children.Add(new TextBlock
+            var titleStack = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+            if (active)
             {
-                Text = "WB2API",
-                FontSize = 13.5,
-                FontWeight = FontWeights.Medium,
-                Foreground = _theme.TextPrimary,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = string.Format(" · {0}", string.IsNullOrEmpty(name) ? domain : name),
-                FontSize = 12.5,
-                Foreground = _theme.TextMuted,
-                VerticalAlignment = VerticalAlignment.Center
-            });
+                var badge = new Border
+                {
+                    Background = _theme.ActiveBackground, CornerRadius = new CornerRadius(5),
+                    Margin = new Thickness(4, 0, 0, 0), Padding = new Thickness(5, 2, 5, 2),
+                    Child = new TextBlock { Text = "走分中" + deduction, Foreground = _theme.ActiveForeground,
+                        FontSize = 11, FontWeight = FontWeights.SemiBold }
+                };
+                DockPanel.SetDock(badge, Dock.Right);
+                titleStack.Children.Add(badge);
+            }
             if (accStatus != "healthy" && !string.IsNullOrEmpty(accStatus))
             {
-                titleStack.Children.Add(new Border
+                var statusLabel = pool
+                    ? string.Format("{0}/{1}正常", (int)Math.Round(GetDouble(acc, "healthyAccounts")), (int)Math.Round(GetDouble(acc, "totalAccounts")))
+                    : (accStatus == "cooldown" ? "冷却" : "异常");
+                var statusBadge = new Border
                 {
                     Margin = new Thickness(6, 0, 0, 0),
                     Padding = new Thickness(5, 1, 5, 1),
                     CornerRadius = new CornerRadius(4),
-                    Background = _theme.FillDanger,
+                    Background = accStatus == "cooldown" ? _theme.FillWarn : _theme.FillDanger,
                     Child = new TextBlock
                     {
-                        Text = accStatus == "cooldown" ? "冷却" : "异常",
+                        Text = statusLabel,
                         FontSize = 10,
                         Foreground = Brushes.White
                     }
-                });
+                };
+                DockPanel.SetDock(statusBadge, Dock.Right);
+                titleStack.Children.Add(statusBadge);
             }
+            var displayName = string.IsNullOrEmpty(name) ? domain : name;
+            var titleText = pool ? ("WB2API · " + displayName) : (nested && !string.IsNullOrEmpty(domain) ? (displayName + " · " + domain) : displayName);
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = titleText,
+                TextTrimming = TextTrimming.CharacterEllipsis, FontSize = nested ? 12.5 : 13.5,
+                FontWeight = FontWeights.Medium, Foreground = _theme.TextPrimary, VerticalAlignment = VerticalAlignment.Center
+            });
             Grid.SetColumn(titleStack, 1);
             grid.Children.Add(titleStack);
 
@@ -1203,17 +1288,6 @@ namespace Wb2ApiPopup
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 10, 0)
             };
-            if (!string.IsNullOrEmpty(compactHint))
-            {
-                metaStack.Children.Add(new TextBlock
-                {
-                    Text = compactHint,
-                    FontSize = 12,
-                    Foreground = _theme.TextMuted,
-                    Margin = new Thickness(0, 0, 8, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
             metaStack.Children.Add(new TextBlock
             {
                 Text = string.Format("{0:N0}/{1:N0}", Math.Round(remaining), Math.Round(total)),
@@ -1225,7 +1299,7 @@ namespace Wb2ApiPopup
             grid.Children.Add(metaStack);
 
             double clamped = Math.Max(0, Math.Min(100, shownPct));
-            Brush fillBrush = _theme.FillGood;
+            Brush fillBrush = active ? _theme.FillActive : _theme.FillGood;
             if (accStatus == "disabled" || accStatus == "error" || remPct <= 10)
             {
                 fillBrush = _theme.FillDanger;
@@ -1291,9 +1365,12 @@ namespace Wb2ApiPopup
                 };
 
                 var dp = new StackPanel();
-                dp.Children.Add(BuildKvLine("账号", string.Format("{0} ({1}) · {2}", name, id, domain)));
+                if (pool) dp.Children.Add(BuildKvLine("健康账号", GetDouble(acc, "healthyAccounts") + " / " + GetDouble(acc, "totalAccounts")));
+                else dp.Children.Add(BuildKvLine("账号", string.Format("{0} ({1}) · {2}", name, id, domain)));
                 dp.Children.Add(BuildKvLine("剩余 / 总积分", string.Format("{0:N0} / {1:N0}（剩余 {2:0.0}%）", Math.Round(remaining), Math.Round(total), remPct)));
                 dp.Children.Add(BuildKvLine("已用积分", string.Format("{0:N0}（已用 {1:0.0}%）", Math.Round(used), usedPct)));
+                if (!pool && (spentAt > 0 || delta > 0))
+                    dp.Children.Add(BuildKvLine("最近走分", ((spentAt > 0 ? RelativeTime(spentAt) : "") + deduction).Trim()));
                 if (!string.IsNullOrEmpty(resetText))
                 {
                     dp.Children.Add(BuildKvLine("最近过期", resetText));
@@ -1301,9 +1378,7 @@ namespace Wb2ApiPopup
                 var refreshText = FormatNextRefreshText();
                 if (!string.IsNullOrEmpty(refreshText))
                 {
-                    var intervalSec = (int)Math.Round(GetDouble(_state, "refreshIntervalSec"));
-                    if (intervalSec <= 0) intervalSec = 120;
-                    dp.Children.Add(BuildKvLine("自动刷新", string.Format("{0}（每 {1} 秒同步 · 服务端 5 分钟同步）", refreshText, intervalSec)));
+                    dp.Children.Add(BuildKvLine("下次自动刷新", refreshText));
                 }
                 var checkinObj = acc.ContainsKey("checkinToday") ? acc["checkinToday"] : null;
                 if (checkinObj is bool)

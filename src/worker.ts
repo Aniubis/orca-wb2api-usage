@@ -21,6 +21,7 @@ import type {
   Wb2ApiUsageSnapshot
 } from './protocol'
 
+const STORAGE_ACTIVITY_KEY = 'accountActivity'
 const STORAGE_SNAPSHOT_KEY = 'cachedSnapshot'
 const SECRET_TOKEN_KEY = 'usageToken'
 const STATUS_BAR_ITEM_ID = 'wb2api-quota'
@@ -45,6 +46,7 @@ type RuntimeConfig = {
   refreshIntervalSec: number
   displayMode: DisplayMode
   popupTheme: PopupTheme
+  spendingWindowMinutes: number
   warningThresholdPercent: number
 }
 
@@ -217,6 +219,7 @@ export function normalizeUsagePayload(
           : 0
     )
 
+    const spentAt = asOptionalNumber(rec.lastSpentAt ?? rec.last_spent_at ?? rec.lastUsedAt ?? rec.last_used_at)
     const enabled = rec.enabled !== undefined ? Boolean(rec.enabled) : true
     const status = normalizeStatus(rec.status, enabled)
 
@@ -231,6 +234,9 @@ export function normalizeUsagePayload(
       used,
       remainingPercent,
       usedPercent,
+      isSpending: asOptionalBoolean(rec.isSpending ?? rec.is_spending) ?? false,
+      lastSpentAt: spentAt === null ? null : Math.round(spentAt < 1e12 ? spentAt * 1000 : spentAt),
+      lastSpentDelta: asOptionalNumber(rec.lastSpentDelta ?? rec.last_spent_delta),
       resetText: asOptionalString(rec.resetText ?? rec.reset_text),
       resetAt: asOptionalNumber(rec.resetAt ?? rec.reset_at),
       checkinToday: asOptionalBoolean(rec.checkinToday ?? rec.checkin_today),
@@ -286,6 +292,8 @@ export function normalizeUsagePayload(
     fetchedAt,
     source: asOptionalString(obj.source) ?? fallbackSource,
     summary: {
+      spendingAccounts: asNumber(rawSummary?.spendingAccounts ?? rawSummary?.spending_accounts,
+        accounts.filter(a => a.isSpending).length),
       totalAccounts: asNumber(rawSummary?.totalAccounts ?? rawSummary?.total_accounts, accounts.length),
       healthyAccounts: asNumber(
         rawSummary?.healthyAccounts ?? rawSummary?.healthy_accounts,
@@ -299,6 +307,52 @@ export function normalizeUsagePayload(
     },
     accounts
   }
+}
+
+type Activity = Record<string, Pick<Wb2ApiAccountQuota,
+  'remaining' | 'total' | 'used' | 'lastSpentAt' | 'lastSpentDelta'> & { updatedAt: number }>
+
+export function applySpendingActivity(
+  snapshot: Wb2ApiUsageSnapshot, prevActivity: Activity, now: number, windowMs: number,
+  live = true
+) {
+  const nextActivity: Activity = Object.create(null)
+  for (const [id, entry] of Object.entries(prevActivity)) {
+    if (entry && now - entry.updatedAt <= 7 * 86400000) nextActivity[id] = entry
+  }
+
+  const accounts = snapshot.accounts.map(acc => {
+    const { id, remaining, total, used } = acc
+    const prev = Object.prototype.hasOwnProperty.call(prevActivity, id) ? prevActivity[id] : undefined
+    let { lastSpentAt, lastSpentDelta } = acc
+    if (prev) {
+      if (prev.lastSpentAt !== null && (lastSpentAt === null || prev.lastSpentAt > lastSpentAt)) {
+        lastSpentAt = prev.lastSpentAt
+        lastSpentDelta = prev.lastSpentDelta
+      } else if (lastSpentAt === prev.lastSpentAt) {
+        lastSpentDelta ??= prev.lastSpentDelta
+      }
+    }
+    if (prev && live) {
+      const increase = used - prev.used
+      const decrease = total >= prev.total - 0.001 ? prev.remaining - remaining : 0
+      if ((increase > 0.001 || decrease > 0.001) && (lastSpentAt === null || now >= lastSpentAt)) {
+        lastSpentAt = now
+        lastSpentDelta = Math.round(Math.max(increase, decrease) * 100) / 100
+      }
+    }
+    const isSpending = (live && acc.isSpending) || (lastSpentAt !== null && now - lastSpentAt <= windowMs)
+    if (live) nextActivity[id] = { remaining, total, used, lastSpentAt, lastSpentDelta, updatedAt: now }
+    else if (prev) nextActivity[id] = prev
+    return { ...acc, lastSpentAt, lastSpentDelta, isSpending }
+  })
+  const summary = { ...snapshot.summary, spendingAccounts: accounts.filter(a => a.isSpending).length }
+  return { snapshot: { ...snapshot, accounts, summary }, nextActivity }
+}
+
+async function readActivity(orca: OrcaWorkerApi): Promise<Activity> {
+  const data = await orca.storage.get(STORAGE_ACTIVITY_KEY)
+  return data && typeof data === 'object' && !Array.isArray(data) ? data as Activity : {}
 }
 
 function hostFromUrl(url: string): string {
@@ -399,11 +453,18 @@ function buildStatusBarPayload(state: Wb2ApiPluginState): {
 
   const nextStr = state.nextRefreshAt ? ` · 下次刷新 ${formatClock(state.nextRefreshAt)}` : ''
   const lines: string[] = [
-    `WB2API (${snap.source}) · 剩 ${formatNumber(snap.summary.remaining)}/${formatNumber(snap.summary.total)} (${snap.summary.remainingPercent.toFixed(1)}%)`
+    `WB2API${snap.summary.totalAccounts > 1 ? ` · 全部账号 (${snap.summary.totalAccounts})` : ` (${snap.source})`} · 剩 ${formatNumber(snap.summary.remaining)}/${formatNumber(snap.summary.total)} (${snap.summary.remainingPercent.toFixed(1)}%)`
   ]
-  const firstAcc = snap.accounts[0]
-  if (firstAcc?.resetText) {
-    lines.push(`${firstAcc.name} [${firstAcc.domain}] · ${firstAcc.resetText}`)
+  const active = snap.accounts.filter(a => a.isSpending)
+    .sort((a, b) => (b.lastSpentAt ?? 0) - (a.lastSpentAt ?? 0))
+  if (active.length) {
+    lines.push('正在走积分：' + active.map(a =>
+      `${a.name} [${a.domain}] 剩 ${formatNumber(a.remaining)} (${a.remainingPercent.toFixed(1)}%)`
+    ).join('、'))
+  } else {
+    const first = snap.accounts.filter(a => a.resetAt || a.resetText)
+      .sort((a, b) => (a.resetAt ?? Infinity) - (b.resetAt ?? Infinity))[0]
+    if (first) lines.push(`${first.name} [${first.domain}] · ${first.resetText ?? new Date(first.resetAt!).toLocaleString()}`)
   }
   lines.push(`每${formatIntervalShort(state.refreshIntervalSec)}自动刷新${nextStr}`)
   if (state.error) {
@@ -425,6 +486,7 @@ async function readConfig(orca: OrcaWorkerApi): Promise<RuntimeConfig> {
   const intervalRaw = await orca.settings.get('refreshIntervalSec')
   const modeRaw = await orca.settings.get('displayMode')
   const themeRaw = await orca.settings.get('popupTheme')
+  const minutes = asNumber(await orca.settings.get('spendingWindowMinutes'), 30)
   const warnRaw = await orca.settings.get('warningThresholdPercent')
 
   const endpointUrl =
@@ -445,15 +507,19 @@ async function readConfig(orca: OrcaWorkerApi): Promise<RuntimeConfig> {
     refreshIntervalSec,
     displayMode,
     popupTheme,
+    spendingWindowMinutes: Math.max(5, Math.min(1440, Math.round(minutes))),
     warningThresholdPercent
   }
 }
 
-async function loadCachedSnapshot(orca: OrcaWorkerApi): Promise<Wb2ApiUsageSnapshot | null> {
+async function loadCachedSnapshot(orca: OrcaWorkerApi, minutes: number): Promise<Wb2ApiUsageSnapshot | null> {
   try {
     const cached = await orca.storage.get(STORAGE_SNAPSHOT_KEY)
     if (!cached || typeof cached !== 'object' || Array.isArray(cached)) return null
-    return normalizeUsagePayload(cached, 'cached')
+    const snapshot = normalizeUsagePayload(cached, 'cached')
+    const activity = await readActivity(orca)
+    // A cache read is not a new balance observation or a live server signal.
+    return applySpendingActivity(snapshot, activity, Date.now(), minutes * 60000, false).snapshot
   } catch {
     return null
   }
@@ -599,6 +665,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     displayMode: DEFAULT_DISPLAY_MODE,
     popupTheme: DEFAULT_POPUP_THEME,
     refreshIntervalSec: DEFAULT_INTERVAL_SEC,
+    spendingWindowMinutes: 30,
     warningThresholdPercent: DEFAULT_WARNING_THRESHOLD,
     snapshot: null,
     error: null,
@@ -639,6 +706,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       displayMode: cfg.displayMode,
       popupTheme: cfg.popupTheme,
       refreshIntervalSec: cfg.refreshIntervalSec,
+      spendingWindowMinutes: cfg.spendingWindowMinutes,
       warningThresholdPercent: cfg.warningThresholdPercent,
       hasToken: cleanToken !== null
     }
@@ -692,7 +760,11 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
 
         const body: unknown = await res.json()
-        const snapshot = normalizeUsagePayload(body, hostFromUrl(cfg.endpointUrl))
+        const { snapshot, nextActivity } = applySpendingActivity(
+          normalizeUsagePayload(body, hostFromUrl(cfg.endpointUrl)),
+          await readActivity(orca), Date.now(), cfg.spendingWindowMinutes * 60000
+        )
+        await orca.storage.set(STORAGE_ACTIVITY_KEY, nextActivity)
 
         await orca.storage.set(STORAGE_SNAPSHOT_KEY, snapshot as unknown as JsonValue)
         state = {
@@ -980,7 +1052,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function openPopupCard(): Promise<string> {
     if (!state.snapshot) {
-      const cached = await loadCachedSnapshot(orca)
+      const cached = await loadCachedSnapshot(orca, state.spendingWindowMinutes)
       if (cached) state = { ...state, snapshot: cached }
     }
     if (!state.hasToken || !state.endpointUrl) {
@@ -1007,7 +1079,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('usage.getState', async () => {
     await syncMetaFromHost()
     if (!state.snapshot) {
-      const cached = await loadCachedSnapshot(orca)
+      const cached = await loadCachedSnapshot(orca, state.spendingWindowMinutes)
       if (cached) state = { ...state, snapshot: cached }
     }
     if (!state.hasToken || !state.endpointUrl) {
@@ -1057,8 +1129,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Boot: hydrate cache, publish status bar immediately, then poll.
   void (async () => {
-    const cached = await loadCachedSnapshot(orca)
     const { cfg, token } = await syncMetaFromHost()
+    const cached = await loadCachedSnapshot(orca, cfg.spendingWindowMinutes)
     if (cached) {
       state = {
         ...state,

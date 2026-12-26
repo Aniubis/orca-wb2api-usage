@@ -15,6 +15,7 @@
     --text-secondary: #374151;
     --text-muted: #6B7280;
     --track-bg: #E8EAEE;
+    --fill-active: #10B981; --active-bg: #D1FAE5; --active-fg: #047857;
     --fill-good: #B5BAC4;
     --fill-warn: #F59E0B;
     --fill-danger: #EF4444;
@@ -34,6 +35,7 @@
       --text-secondary: #D1D5DB;
       --text-muted: #9CA3AF;
       --track-bg: #374151;
+      --fill-active: #34D399; --active-bg: #153F35; --active-fg: #6EE7B7;
       --fill-good: #9CA3AF;
       --fill-warn: #FBBF24;
       --fill-danger: #F87171;
@@ -53,6 +55,7 @@
     --text-secondary: #374151;
     --text-muted: #6B7280;
     --track-bg: #E8EAEE;
+    --fill-active: #10B981; --active-bg: #D1FAE5; --active-fg: #047857;
     --fill-good: #B5BAC4;
     --fill-warn: #F59E0B;
     --fill-danger: #EF4444;
@@ -71,6 +74,7 @@
     --text-secondary: #D1D5DB;
     --text-muted: #9CA3AF;
     --track-bg: #374151;
+    --fill-active: #34D399; --active-bg: #153F35; --active-fg: #6EE7B7;
     --fill-good: #9CA3AF;
     --fill-warn: #FBBF24;
     --fill-danger: #F87171;
@@ -169,7 +173,7 @@
   .divider { height: 1px; background: var(--divider); flex: 0 0 1px; }
 
   /* ---------- content ---------- */
-  .content { min-height: 0; overflow-y: auto; overflow-x: hidden; flex: 1 1 auto; }
+  .content { max-height: 460px; min-height: 0; overflow-y: auto; overflow-x: hidden; flex: 1 1 auto; }
   .content::-webkit-scrollbar { width: 7px; }
   .content::-webkit-scrollbar-track { background: transparent; }
   .content::-webkit-scrollbar-thumb { background: var(--track-bg); border-radius: 4px; }
@@ -237,16 +241,13 @@
     white-space: nowrap;
     overflow: hidden;
   }
-  .account-name { flex: 0 0 auto; font-size: 13.5px; font-weight: 500; color: var(--text-primary); }
-  .account-sub {
-    flex: 0 1 auto;
-    min-width: 0;
-    font-size: 12.5px;
-    color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13.5px; font-weight: 500; color: var(--text-primary); }
+  .nested .account-row { margin: 0 3px 0 11px; width: calc(100% - 14px); padding: 4px 10px; min-height: 34px; }
+  .nested .account-name { font-size: 12.5px; }
+  .active-badge { flex: none; margin-left: auto; padding: 2px 5px; border-radius: 5px; font-size: 11px; font-weight: 600; color: var(--active-fg); background: var(--active-bg); }
+  .mini-fill.fill-active { background: var(--fill-active); }
+  .active-heading { display: flex; justify-content: space-between; margin: 7px 16px 0; font-size: 12px; color: var(--text-muted); }
+  .idle { margin: 2px 16px 12px; font-size: 11.5px; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .badge {
     flex: 0 0 auto;
     margin-left: 6px;
@@ -480,6 +481,8 @@
   var clearBtn = document.getElementById('clearBtn')
 
   var state = null
+  var poolExpanded = false
+  var expandedPoolAccountId = null
   var expandedAccountId = null
   var configOpen = false
   var inlineNotice = null
@@ -539,7 +542,51 @@
     return '<div class="kv"><span class="k">' + escapeHTML(label) + '</span><span class="v">' + escapeHTML(value) + '</span></div>'
   }
 
-  function accountHTML(acc) {
+  function relativeTime(ms) {
+    var seconds = Math.max(0, Math.floor((Date.now() - ms) / 1000))
+    if (seconds < 60) return seconds + ' 秒前'
+    if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟前'
+    if (seconds < 86400) return Math.floor(seconds / 3600) + ' 小时前'
+    return Math.floor(seconds / 86400) + ' 天前'
+  }
+
+  function expiry(a) {
+    return a.resetText || (a.resetAt ? new Date(a.resetAt).toLocaleString() : '')
+  }
+
+  function homeHTML(accounts, summary) {
+    if (accounts.length === 1) return accountHTML(accounts[0])
+    var first = accounts.filter(function (a) { return a.resetAt || a.resetText })
+      .sort(function (a, b) { return (a.resetAt || Infinity) - (b.resetAt || Infinity) })[0]
+    var safeSummary = summary || {}
+    var healthyCount = safeSummary.healthyAccounts != null
+      ? num(safeSummary.healthyAccounts)
+      : accounts.filter(function (a) { return a.status === 'healthy' }).length
+    var poolStatus = healthyCount === 0 ? 'error' : (healthyCount < accounts.length ? 'cooldown' : 'healthy')
+    var pool = Object.assign({}, safeSummary, {
+      id: 'pool', name: 'WB2API · 全部账号 (' + accounts.length + ')', totalAccounts: accounts.length,
+      healthyAccounts: healthyCount, status: poolStatus,
+      resetText: first ? first.name + ' · ' + expiry(first) : ''
+    })
+    var parts = [accountHTML(pool, 'pool')]
+    if (poolExpanded) accounts.forEach(function (a) { parts.push(accountHTML(a, 'nested')) })
+    var recent = accounts.slice().sort(function (a, b) { return num(b.lastSpentAt) - num(a.lastSpentAt) })
+    var active = recent.filter(function (a) { return a.isSpending === true })
+    if (active.length) {
+      parts.push('<div class="active-heading">正在走积分<span>近 ' + (num(state.spendingWindowMinutes) || 30) + ' 分钟</span></div>')
+      active.forEach(function (a) { parts.push(accountHTML(a)) })
+    } else {
+      var hint = recent[0].lastSpentAt
+        ? '上次活跃：' + recent[0].name + '（' + relativeTime(recent[0].lastSpentAt) + '）'
+        : '消耗积分后将自动显示在此处'
+      parts.push('<div class="idle">当前暂无正在走积分的账号 · ' + escapeHTML(hint) + '</div>')
+    }
+    return parts.join('')
+  }
+
+  function accountHTML(acc, scope) {
+    var pool = scope === 'pool'
+    var nested = scope === 'nested'
     var id = acc && acc.id != null ? String(acc.id) : ''
     var name = acc && acc.name != null ? String(acc.name) : ''
     var domain = acc && acc.domain != null ? String(acc.domain) : 'cn'
@@ -549,32 +596,38 @@
     var used = num(acc && acc.used)
     var remPct = num(acc && acc.remainingPercent)
     var usedPct = num(acc && acc.usedPercent)
-    var resetText = acc && acc.resetText ? String(acc.resetText) : ''
+    var resetText = expiry(acc)
     var lastError = acc && acc.lastError ? String(acc.lastError) : ''
     var displayMode = state && state.displayMode === 'used' ? 'used' : 'remaining'
     var shownPct = displayMode === 'used' ? usedPct : remPct
-    var expanded = expandedAccountId === id && id !== ''
+    var expanded = pool ? poolExpanded : (nested ? expandedPoolAccountId : expandedAccountId) === id
+    var deduction = acc.lastSpentDelta > 0 ? ' -' + num(acc.lastSpentDelta) : ''
 
     var clamped = Math.max(0, Math.min(100, shownPct))
-    var fillClass = 'fill-good'
+    var fillClass = acc.isSpending ? 'fill-active' : 'fill-good'
     if (st === 'disabled' || st === 'error' || remPct <= 10) fillClass = 'fill-danger'
     else if (st === 'cooldown' || remPct <= 20) fillClass = 'fill-warn'
     var fillWidth = clamped > 0 ? Math.max(4, 48 * clamped / 100) : 0
 
     var badge = ''
     if (st && st !== 'healthy') {
-      badge = '<span class="badge">' + (st === 'cooldown' ? '冷却' : '异常') + '</span>'
+      var badgeLabel = pool
+        ? (num(acc.healthyAccounts) + '/' + acc.totalAccounts + '正常')
+        : (st === 'cooldown' ? '冷却' : '异常')
+      var badgeStyle = st === 'cooldown' ? ' style="background:var(--fill-warn)"' : ''
+      badge = '<span class="badge"' + badgeStyle + '>' + escapeHTML(badgeLabel) + '</span>'
     }
 
     var shownName = name || domain
     var html = []
-    html.push('<div class="account">')
+    html.push('<div class="account' + (nested ? ' nested' : '') + '">')
     html.push(
-      '<button class="account-row' + (expanded ? ' expanded' : '') + '" type="button" data-account-id="' + escapeHTML(id) + '">' +
-        '<span class="emblem">WB</span>' +
+      '<button class="account-row' + (expanded ? ' expanded' : '') + '" type="button" data-scope="' + (scope || 'home') + '" data-account-id="' + escapeHTML(id) + '">' +
+        (nested ? '' : '<span class="emblem">WB</span>') +
         '<span class="account-title">' +
-          '<span class="account-name">WB2API</span>' +
-          '<span class="account-sub"> · ' + escapeHTML(shownName) + '</span>' +
+          '<span class="account-name">' + escapeHTML(shownName) + '</span>' +
+          (nested && domain ? '<span class="account-sub"> · ' + escapeHTML(domain) + '</span>' : '') +
+          (acc.isSpending ? '<span class="active-badge">走分中' + deduction + '</span>' : '') +
           badge +
         '</span>' +
         '<span class="account-meta">' +
@@ -588,15 +641,16 @@
 
     if (expanded) {
       var lines = []
-      lines.push(kvLine('账号', name + ' (' + id + ') · ' + domain))
+      if (pool) lines.push(kvLine('健康账号', num(acc.healthyAccounts) + ' / ' + acc.totalAccounts))
+      else lines.push(kvLine('账号', name + ' (' + id + ') · ' + domain))
       lines.push(kvLine('剩余 / 总积分', fmtNumber(remaining) + ' / ' + fmtNumber(total) + '（剩余 ' + fmtPercent(remPct) + '%）'))
       lines.push(kvLine('已用积分', fmtNumber(used) + '（已用 ' + fmtPercent(usedPct) + '%）'))
+      if (!pool && (acc.lastSpentAt || deduction)) {
+        lines.push(kvLine('最近走分', ((acc.lastSpentAt ? relativeTime(acc.lastSpentAt) : '') + deduction).trim()))
+      }
       if (resetText) lines.push(kvLine('最近过期', resetText))
       var refreshText = countdownText()
-      if (refreshText) {
-        var intervalSec = Math.round(num(state && state.refreshIntervalSec)) || 120
-        lines.push(kvLine('自动刷新', refreshText + '（每 ' + intervalSec + ' 秒同步 · 服务端 5 分钟同步）'))
-      }
+      if (refreshText) lines.push(kvLine('下次自动刷新', refreshText))
       if (acc && typeof acc.checkinToday === 'boolean') {
         lines.push(kvLine('今日签到', acc.checkinToday ? '已签到' : '尚未签到（按定时计划执行）'))
       }
@@ -621,7 +675,7 @@
       if (snap) {
         var accounts = Array.isArray(snap.accounts) ? snap.accounts : []
         if (accounts.length > 0) {
-          for (var i = 0; i < accounts.length; i++) parts.push(accountHTML(accounts[i]))
+          parts.push(homeHTML(accounts, snap.summary))
         } else if (snap.summary) {
           parts.push(accountHTML({
             id: 'pool',
@@ -876,7 +930,10 @@
     }
     if (!node || node === content) return
     var id = node.getAttribute('data-account-id') || ''
-    expandedAccountId = expandedAccountId === id ? null : id
+    var scope = node.getAttribute('data-scope')
+    if (scope === 'pool') poolExpanded = !poolExpanded
+    else if (scope === 'nested') expandedPoolAccountId = expandedPoolAccountId === id ? null : id
+    else expandedAccountId = expandedAccountId === id ? null : id
     render()
   })
   endpointInput.addEventListener('keydown', function (ev) {
@@ -909,6 +966,7 @@
       endpointUrl: 'https://39.101.180.252/_auth/wb2api-usage',
       hasToken: true,
       displayMode: previewDisplayMode,
+      spendingWindowMinutes: 30,
       popupTheme: 'orca',
       refreshIntervalSec: 120,
       warningThresholdPercent: 20,
@@ -916,21 +974,20 @@
         ok: true,
         fetchedAt: now,
         source: '39.101.180.252',
-        summary: { totalAccounts: 2, healthyAccounts: 1, remaining: 4245, total: 5100, used: 855, remainingPercent: 83.2, usedPercent: 16.8 },
-        accounts: [
-          {
-            id: 'acc00001', name: 'Account1', domain: 'cn', status: 'healthy', enabled: true,
-            remaining: 4245, total: 5100, used: 855, remainingPercent: 83.2, usedPercent: 16.8,
-            resetText: '5天 21小时后过期 4245 积分', resetAt: null, checkinToday: true, checkinStreak: 14,
-            keepaliveEnabled: true, lastError: null
-          },
-          {
-            id: 'acc00002', name: 'Backup', domain: 'intl', status: 'cooldown', enabled: true,
-            remaining: 2680, total: 4900, used: 2220, remainingPercent: 54.7, usedPercent: 45.3,
-            resetText: '2天 3小时后过期 2680 积分', resetAt: null, checkinToday: false, checkinStreak: 3,
-            keepaliveEnabled: false, lastError: null
+        summary: { totalAccounts: 6, healthyAccounts: 5, spendingAccounts: 1, remaining: 19400, total: 30000, used: 10600, remainingPercent: 64.7, usedPercent: 35.3 },
+        accounts: ['Ind', 'Studio', 'Luna', 'Atlas', 'Design', 'Backup'].map(function (name, i) {
+          var remaining = [3400, 2680, 4320, 3900, 1800, 3300][i]
+          return {
+            id: 'acc0000' + (i + 1), name: name, domain: i % 2 ? 'intl' : 'cn',
+            status: i === 1 ? 'cooldown' : 'healthy', enabled: true,
+            remaining: remaining, total: 5000, used: 5000 - remaining,
+            remainingPercent: remaining / 50, usedPercent: (5000 - remaining) / 50,
+            resetText: (i + 2) + '天后部分积分过期', resetAt: now + (i + 2) * 86400000,
+            checkinToday: i !== 1, checkinStreak: 14 - i, keepaliveEnabled: true,
+            lastError: i === 1 ? '冷却中，剩余 12 分钟' : null,
+            isSpending: i === 0, lastSpentAt: i === 0 ? now - 120000 : null, lastSpentDelta: i === 0 ? 18 : null
           }
-        ]
+        })
       },
       error: null,
       lastAttemptAt: now,
@@ -971,6 +1028,7 @@
       if (theme === 'light' || theme === 'dark') document.documentElement.setAttribute('data-theme', theme)
       previewState = buildPreviewState()
       if (params.get('config') === '1') configOpen = true
+      poolExpanded = params.get('pool') === '1'
       if (params.get('expanded') === '1') expandedAccountId = 'acc00001'
       if (previewState.status === 'unconfigured') configOpen = true
       state = previewState

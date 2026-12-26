@@ -20,6 +20,7 @@ An [Orca](https://www.onorca.dev) desktop plugin that displays your self-hosted 
   - **macOS**：使用系统自带的 `osascript`（JXA）创建无边框原生 `NSWindow`，内嵌 `WKWebView` 渲染卡片，同样常驻预热、即点即出，**无需 Xcode、无需编译、无第三方依赖**；
   - 固定锚定在 Orca 窗口左下角状态栏正上方（状态栏高度 24px，左边距 8px），点击外部、按 `Esc` 或再次点击状态栏自动收起；
   - 顶部实时每秒倒计时显示距离下次自动刷新的剩余时间；
+  - 多账号主页汇总整个号池，仅列出正在走积分的账号（默认近 30 分钟）。点击「全部账号」查看所有账号及详情。
   - 支持点击账号行展开详情（剩余/总积分、已用积分、最近过期倒计时、今日签到、Token 保活状态）；
   - 支持一键切换 **剩余 % / 已用 %**，以及在浮窗内直接修改接口地址与只读 Token。
 - **联动内置刷新键**：被动监听 Orca 的用量刷新动作（`<Orca 用户数据目录>/orca-usage-readings.json`），点击内置状态栏 `↻` 刷新按钮时会自动同步刷新 `WB2API` 额度。
@@ -188,6 +189,7 @@ open -a Safari "file://$PWD/popup/macos/popup.html?theme=dark&config=1&expanded=
   - **macOS**: a native borderless `NSWindow` (created by the stock `/usr/bin/osascript` JXA host, no Xcode, no compiler, no third-party dependencies) hosting a `WKWebView` card — also pre-warmed for instant open;
   - Pinned cleanly to the bottom-left edge of the active Orca window (right above its 24px status bar, 8px from the left edge), auto-dismissing on blur, `Esc`, or clicking the status bar item again;
   - Live 1-second countdown to the next scheduled refresh in the header;
+  - For multiple accounts, the home view shows pool totals and only accounts spending credits within the active window (30 minutes by default). Expand the pool to see every account.
   - Click any account row to expand details (remaining/total credits, used credits, nearest expiry countdown, daily check-in, token keepalive);
   - One-click toggle between **Remaining %** and **Used %**, plus inline Endpoint URL & Token settings.
 - **Synced with Orca's Built-in Refresh Button**: Passively watches Orca's local usage reading file (`<Orca user data dir>/orca-usage-readings.json`) so clicking Orca's built-in `↻` refresh button automatically refreshes `WB2API` too.
