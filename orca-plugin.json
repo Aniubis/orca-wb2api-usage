@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "wb2api-usage",
   "name": "WB2API 使用量",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Display WorkBuddy2API (wb2api) pool quota in Orca's status bar with a native floating Usage popover on Windows and macOS. 在 Orca 状态栏实时显示 wb2api 号池额度，Windows / macOS 点击弹出原生浮窗。",
   "author": {
     "name": "Aniubis",
@@ -79,7 +79,7 @@
       {
         "key": "spendingWindowMinutes",
         "title": "正在走积分判定窗口（分钟）/ Active Spending Window (min)",
-        "description": "在该时间窗口内检测到积分扣减的账号将作为正在走积分的账号显示在浮窗主页（5 ~ 1440）",
+        "description": "在该时间窗口内检测到积分扣减或实时调用的账号将显示在浮窗主页（5 ~ 1440）",
         "type": "integer",
         "default": 30,
         "minimum": 5,

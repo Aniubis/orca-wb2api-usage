@@ -573,7 +573,8 @@
     var recent = accounts.slice().sort(function (a, b) { return num(b.lastSpentAt) - num(a.lastSpentAt) })
     var active = recent.filter(function (a) { return a.isSpending === true })
     if (active.length) {
-      parts.push('<div class="active-heading">正在走积分<span>近 ' + (num(state.spendingWindowMinutes) || 30) + ' 分钟</span></div>')
+      var anyDeducted = active.some(function (a) { return num(a.lastSpentDelta) > 0 })
+      parts.push('<div class="active-heading">' + (anyDeducted ? '正在走积分' : '正在活跃使用') + '<span>近 ' + (num(state.spendingWindowMinutes) || 30) + ' 分钟</span></div>')
       active.forEach(function (a) { parts.push(accountHTML(a)) })
     } else {
       var hint = recent[0].lastSpentAt
@@ -627,7 +628,7 @@
         '<span class="account-title">' +
           '<span class="account-name">' + escapeHTML(shownName) + '</span>' +
           (nested && domain ? '<span class="account-sub"> · ' + escapeHTML(domain) + '</span>' : '') +
-          (acc.isSpending ? '<span class="active-badge">走分中' + deduction + '</span>' : '') +
+          (acc.isSpending ? '<span class="active-badge">' + (acc.lastSpentDelta > 0 ? ('走分中' + deduction) : '活跃中') + '</span>' : '') +
           badge +
         '</span>' +
         '<span class="account-meta">' +
@@ -646,7 +647,7 @@
       lines.push(kvLine('剩余 / 总积分', fmtNumber(remaining) + ' / ' + fmtNumber(total) + '（剩余 ' + fmtPercent(remPct) + '%）'))
       lines.push(kvLine('已用积分', fmtNumber(used) + '（已用 ' + fmtPercent(usedPct) + '%）'))
       if (!pool && (acc.lastSpentAt || deduction)) {
-        lines.push(kvLine('最近走分', ((acc.lastSpentAt ? relativeTime(acc.lastSpentAt) : '') + deduction).trim()))
+        lines.push(kvLine(acc.lastSpentDelta > 0 ? '最近走分' : '最近活跃', ((acc.lastSpentAt ? relativeTime(acc.lastSpentAt) : '') + deduction).trim()))
       }
       if (resetText) lines.push(kvLine('最近过期', resetText))
       var refreshText = countdownText()

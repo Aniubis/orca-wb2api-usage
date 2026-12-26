@@ -90,20 +90,33 @@ test('cache hydration ignores stale flags and balance differences without changi
   assert.deepEqual(hydrated.nextActivity, live.nextActivity)
 })
 
-test('merges server activity flags and timestamps without replacing newer history', () => {
+test('merges server activity flags and respects configured window over server default', () => {
   const input = normalizeUsagePayload({
-    summary: { spending_accounts: 2 },
+    summary: { spending_accounts: 3 },
     accounts: [
       { id: 'a', last_spent_at: now / 1000, last_spent_delta: 18 },
       { id: 'b', is_spending: true, lastUsedAt: now - windowMs - 1 },
-      { id: 'c', last_used_at: now / 1000 - 3600 }
+      { id: 'c', is_spending: true },
+      { id: 'd', is_spending: false, last_used_at: (now - 10 * 60000) / 1000 }
     ]
   }, 'test')
-  assert.equal(input.summary.spendingAccounts, 2)
+  assert.equal(input.summary.spendingAccounts, 3)
   const result = applySpendingActivity(input, {}, now, windowMs)
   assert.equal(result.snapshot.accounts[0]?.lastSpentAt, now)
-  assert.equal(result.snapshot.accounts[1]?.isSpending, true)
-  assert.equal(result.snapshot.summary.spendingAccounts, 2)
+  assert.equal(result.snapshot.accounts[0]?.isSpending, true)
+  // Timestamp outside configured window wins over server's wider default flag.
+  assert.equal(result.snapshot.accounts[1]?.isSpending, false)
+  // Missing timestamp falls back to live server flag.
+  assert.equal(result.snapshot.accounts[2]?.isSpending, true)
+  // Timestamp inside configured window marks account active even if server flag was false.
+  assert.equal(result.snapshot.accounts[3]?.isSpending, true)
+  assert.equal(result.snapshot.summary.spendingAccounts, 3)
+
+  // Shrinking window to 5 min hides the 10-min-old account immediately.
+  const narrow = applySpendingActivity(input, {}, now, 5 * 60000)
+  assert.equal(narrow.snapshot.accounts[3]?.isSpending, false)
+  assert.equal(narrow.snapshot.summary.spendingAccounts, 2)
+
   const older = normalizeUsagePayload({ accounts: [{ id: 'a', lastSpentAt: now - 1, lastSpentDelta: 1 }] }, 'test')
   const again = applySpendingActivity(older, result.nextActivity, now + 1, windowMs)
   assert.equal(again.snapshot.accounts[0]?.lastSpentDelta, 18)

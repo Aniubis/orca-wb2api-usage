@@ -1143,8 +1143,9 @@ namespace Wb2ApiPopup
             {
                 int winMin = (int)Math.Round(GetDouble(_state, "spendingWindowMinutes"));
                 if (winMin <= 0) winMin = 30;
+                bool anyDeducted = active.Any(a => GetDouble(a, "lastSpentDelta") > 0);
                 var header = new DockPanel { Margin = new Thickness(16, 7, 16, 0) };
-                header.Children.Add(new TextBlock { Text = "正在走积分", FontSize = 12, Foreground = _theme.TextMuted });
+                header.Children.Add(new TextBlock { Text = anyDeducted ? "正在走积分" : "正在活跃使用", FontSize = 12, Foreground = _theme.TextMuted });
                 header.Children.Add(new TextBlock { Text = "近 " + winMin + " 分钟",
                     FontSize = 12, Foreground = _theme.TextMuted, TextAlignment = TextAlignment.Right });
                 home.Children.Add(header);
@@ -1244,7 +1245,7 @@ namespace Wb2ApiPopup
                 {
                     Background = _theme.ActiveBackground, CornerRadius = new CornerRadius(5),
                     Margin = new Thickness(4, 0, 0, 0), Padding = new Thickness(5, 2, 5, 2),
-                    Child = new TextBlock { Text = "走分中" + deduction, Foreground = _theme.ActiveForeground,
+                    Child = new TextBlock { Text = delta > 0 ? ("走分中" + deduction) : "活跃中", Foreground = _theme.ActiveForeground,
                         FontSize = 11, FontWeight = FontWeights.SemiBold }
                 };
                 DockPanel.SetDock(badge, Dock.Right);
@@ -1370,7 +1371,7 @@ namespace Wb2ApiPopup
                 dp.Children.Add(BuildKvLine("剩余 / 总积分", string.Format("{0:N0} / {1:N0}（剩余 {2:0.0}%）", Math.Round(remaining), Math.Round(total), remPct)));
                 dp.Children.Add(BuildKvLine("已用积分", string.Format("{0:N0}（已用 {1:0.0}%）", Math.Round(used), usedPct)));
                 if (!pool && (spentAt > 0 || delta > 0))
-                    dp.Children.Add(BuildKvLine("最近走分", ((spentAt > 0 ? RelativeTime(spentAt) : "") + deduction).Trim()));
+                    dp.Children.Add(BuildKvLine(delta > 0 ? "最近走分" : "最近活跃", ((spentAt > 0 ? RelativeTime(spentAt) : "") + deduction).Trim()));
                 if (!string.IsNullOrEmpty(resetText))
                 {
                     dp.Children.Add(BuildKvLine("最近过期", resetText));

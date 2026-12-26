@@ -341,7 +341,9 @@ export function applySpendingActivity(
         lastSpentDelta = Math.round(Math.max(increase, decrease) * 100) / 100
       }
     }
-    const isSpending = (live && acc.isSpending) || (lastSpentAt !== null && now - lastSpentAt <= windowMs)
+    const isSpending = lastSpentAt !== null
+      ? now - lastSpentAt <= windowMs
+      : (live && acc.isSpending)
     if (live) nextActivity[id] = { remaining, total, used, lastSpentAt, lastSpentDelta, updatedAt: now }
     else if (prev) nextActivity[id] = prev
     return { ...acc, lastSpentAt, lastSpentDelta, isSpending }
@@ -458,7 +460,8 @@ function buildStatusBarPayload(state: Wb2ApiPluginState): {
   const active = snap.accounts.filter(a => a.isSpending)
     .sort((a, b) => (b.lastSpentAt ?? 0) - (a.lastSpentAt ?? 0))
   if (active.length) {
-    lines.push('正在走积分：' + active.map(a =>
+    const label = active.some(a => (a.lastSpentDelta ?? 0) > 0) ? '正在走积分：' : '正在活跃使用：'
+    lines.push(label + active.map(a =>
       `${a.name} [${a.domain}] 剩 ${formatNumber(a.remaining)} (${a.remainingPercent.toFixed(1)}%)`
     ).join('、'))
   } else {
