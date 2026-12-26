@@ -131,17 +131,46 @@ def _balance(st):
 
 
 def _track_activity(uid, st, remaining, total, now_ms):
-    prev_rem, prev_total, spent_at, delta = _ACTIVITY.get(uid, (remaining, total, None, None))
+    prev_rem, prev_total, prev_daily_day, prev_daily_spent, spent_at, delta = _ACTIVITY.get(
+        uid, (remaining, total, None, None, None, None)
+    )
     increase = (total - remaining) - (prev_total - prev_rem)
     decrease = prev_rem - remaining if total >= prev_total - 0.001 else 0
-    if increase > 0.001 or decrease > 0.001:
+
+    daily_day = str(st.get("daily_credit_day") or "").strip() or None
+    daily_spent = None
+    try:
+        if st.get("daily_credit_spent") is not None:
+            daily_spent = max(0.0, float(st.get("daily_credit_spent")))
+    except (ValueError, TypeError):
+        daily_spent = None
+
+    daily_inc = 0.0
+    if daily_day and daily_spent is not None and prev_daily_day == daily_day and prev_daily_spent is not None:
+        if daily_spent - prev_daily_spent > 0.001:
+            daily_inc = daily_spent - prev_daily_spent
+
+    if increase > 0.001 or decrease > 0.001 or daily_inc > 0.001:
         spent_at = now_ms
-        delta = round(max(increase, decrease), 2)
-    for key in ("last_used_at", "last_request_at", "last_success_at", "last_call_at"):
-        timestamp = _activity_timestamp(st.get(key))
+        delta = round(max(increase, decrease, daily_inc), 2)
+
+    token_usage = st.get("token_usage") if isinstance(st.get("token_usage"), dict) else {}
+    ts_candidates = [
+        token_usage.get("last_used_at"),
+        st.get("last_used_at"),
+        st.get("last_request_at"),
+        st.get("last_success_at"),
+        st.get("last_success"),
+        st.get("last_call_at"),
+    ]
+    for raw_ts in ts_candidates:
+        timestamp = _activity_timestamp(raw_ts)
         if timestamp and timestamp > (spent_at or 0):
-            spent_at, delta = timestamp, None
-    _ACTIVITY[uid] = (remaining, total, spent_at, delta)
+            spent_at = timestamp
+            if daily_inc <= 0.001 and increase <= 0.001 and decrease <= 0.001:
+                delta = None
+
+    _ACTIVITY[uid] = (remaining, total, daily_day, daily_spent, spent_at, delta)
     active = spent_at is not None and now_ms - spent_at <= SPENDING_WINDOW_SEC * 1000
     return active, spent_at, delta
 
