@@ -2,432 +2,120 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=428, initial-scale=1" />
+<meta name="viewport" content="width=408, initial-scale=1" />
 <title>WB2API 使用量</title>
 <style>
   :root {
-    color-scheme: light dark;
-    --card-bg: #FFFFFF;
-    --card-border: #E5E7EB;
-    --divider: #EFEFEF;
-    --row-hover: #F5F6F8;
-    --text-primary: #111827;
-    --text-secondary: #374151;
-    --text-muted: #6B7280;
-    --track-bg: #E8EAEE;
-    --fill-active: #10B981; --active-bg: #D1FAE5; --active-fg: #047857;
-    --fill-good: #B5BAC4;
-    --fill-warn: #F59E0B;
-    --fill-danger: #EF4444;
-    --input-bg: #FFFFFF;
-    --input-border: #D1D5DB;
-    --primary-btn-bg: #111827;
-    --primary-btn-fg: #FFFFFF;
-    --detail-bg: #F9FAFB;
+    color-scheme: light;
+    --card: #FFFFFF;
+    --edge: #E5E7EB;
+    --divider: #ECEEF2;
+    --hover: #F5F6F8;
+    --primary: #111827;
+    --secondary: #374151;
+    --muted: #6B7280;
+    --track: #E5E7EB;
+    --good: #10B981;
+    --warn: #F59E0B;
+    --danger: #EF4444;
+    --input: #F9FAFB;
+    --outline: #D1D5DB;
+    --btn: #111827;
+    --fg: #FFFFFF;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --card-bg: #1E1F24;
-      --card-border: #32343D;
-      --divider: #2C2E36;
-      --row-hover: #282A32;
-      --text-primary: #F3F4F6;
-      --text-secondary: #D1D5DB;
-      --text-muted: #9CA3AF;
-      --track-bg: #374151;
-      --fill-active: #34D399; --active-bg: #153F35; --active-fg: #6EE7B7;
-      --fill-good: #9CA3AF;
-      --fill-warn: #FBBF24;
-      --fill-danger: #F87171;
-      --input-bg: #141519;
-      --input-border: #3B3E4A;
-      --primary-btn-bg: #F3F4F6;
-      --primary-btn-fg: #111827;
-      --detail-bg: #18191E;
-    }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --card: #18191C;
+    --edge: #2B2D32;
+    --divider: #26282D;
+    --hover: #22242A;
+    --primary: #F3F4F6;
+    --secondary: #D1D5DB;
+    --muted: #8B909A;
+    --track: #2D3038;
+    --good: #16C784;
+    --warn: #F59E0B;
+    --danger: #EF4444;
+    --input: #121316;
+    --outline: #32353E;
+    --btn: #E5E7EB;
+    --fg: #111827;
   }
-  html[data-theme="light"] {
-    --card-bg: #FFFFFF;
-    --card-border: #E5E7EB;
-    --divider: #EFEFEF;
-    --row-hover: #F5F6F8;
-    --text-primary: #111827;
-    --text-secondary: #374151;
-    --text-muted: #6B7280;
-    --track-bg: #E8EAEE;
-    --fill-active: #10B981; --active-bg: #D1FAE5; --active-fg: #047857;
-    --fill-good: #B5BAC4;
-    --fill-warn: #F59E0B;
-    --fill-danger: #EF4444;
-    --input-bg: #FFFFFF;
-    --input-border: #D1D5DB;
-    --primary-btn-bg: #111827;
-    --primary-btn-fg: #FFFFFF;
-    --detail-bg: #F9FAFB;
-  }
-  html[data-theme="dark"] {
-    --card-bg: #1E1F24;
-    --card-border: #32343D;
-    --divider: #2C2E36;
-    --row-hover: #282A32;
-    --text-primary: #F3F4F6;
-    --text-secondary: #D1D5DB;
-    --text-muted: #9CA3AF;
-    --track-bg: #374151;
-    --fill-active: #34D399; --active-bg: #153F35; --active-fg: #6EE7B7;
-    --fill-good: #9CA3AF;
-    --fill-warn: #FBBF24;
-    --fill-danger: #F87171;
-    --input-bg: #141519;
-    --input-border: #3B3E4A;
-    --primary-btn-bg: #F3F4F6;
-    --primary-btn-fg: #111827;
-    --detail-bg: #18191E;
-  }
-
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    background: transparent;
-    -webkit-text-size-adjust: 100%;
-  }
-  body {
-    width: 428px;
-    overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
-    font-size: 13px;
-    line-height: 1.35;
-    color: var(--text-primary);
-    cursor: default;
-    -webkit-font-smoothing: antialiased;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  button { font: inherit; color: inherit; }
-  svg { display: block; }
-
-  #card {
-    width: 428px;
-    max-height: 640px;
-    display: flex;
-    flex-direction: column;
-    background: var(--card-bg);
-    border: 1px solid var(--card-border);
-    border-radius: 14px;
-    overflow: hidden;
-  }
-  @keyframes cardIn {
-    from { opacity: 0; transform: translateY(8px) scale(0.985); }
-    to { opacity: 1; transform: none; }
-  }
-  #card.enter { animation: cardIn 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-
-  /* ---------- header ---------- */
-  .header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 12px 11px 16px;
-    flex: 0 0 auto;
-  }
-  .header-left { display: flex; align-items: center; min-width: 0; }
-  .title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
-  .host-icon { margin: 0 5px 0 10px; color: var(--text-muted); flex: 0 0 14px; }
-  .host-text {
-    font-size: 12.5px;
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 148px;
-  }
-  .countdown {
-    margin-left: 8px;
-    font-size: 11.5px;
-    color: var(--text-muted);
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-  .header-right { display: flex; align-items: center; flex: 0 0 auto; }
-  .icon-btn {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-muted);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: background-color 0.12s ease, opacity 0.12s ease;
-  }
-  .icon-btn + .icon-btn { margin-left: 4px; }
-  .icon-btn:hover:not(:disabled) { background: var(--row-hover); }
-  .icon-btn:disabled { opacity: 0.45; cursor: default; }
-  .icon-btn .spinning { animation: spin 0.9s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-
-  .divider { height: 1px; background: var(--divider); flex: 0 0 1px; }
-
-  /* ---------- content ---------- */
-  .content { max-height: 460px; min-height: 0; overflow-y: auto; overflow-x: hidden; flex: 1 1 auto; }
-  .content::-webkit-scrollbar { width: 7px; }
-  .content::-webkit-scrollbar-track { background: transparent; }
-  .content::-webkit-scrollbar-thumb { background: var(--track-bg); border-radius: 4px; }
-
-  .muted-message {
-    margin: 14px 16px;
-    font-size: 12.5px;
-    line-height: 1.45;
-    color: var(--text-muted);
-  }
-
-  .alert {
-    margin: 4px 12px 8px;
-    padding: 7px 10px;
-    border-radius: 7px;
-    background: var(--detail-bg);
-    border: 1px solid var(--fill-warn);
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--text-secondary);
-    word-break: break-word;
-    user-select: text;
-    -webkit-user-select: text;
-  }
-  .alert.error { border-color: var(--fill-danger); color: var(--fill-danger); }
-
-  /* ---------- account rows ---------- */
-  .account { display: block; }
-  .account-row {
-    display: flex;
-    align-items: center;
-    width: calc(100% - 6px);
-    margin: 3px;
-    padding: 9px 10px;
-    border: 0;
-    border-radius: 9px;
-    background: transparent;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color 0.1s ease;
-  }
-  .account:first-child .account-row { margin-top: 6px; }
-  .account-row:hover,
-  .account-row.expanded { background: var(--row-hover); }
-  .emblem {
-    flex: 0 0 26px;
-    width: 26px;
-    height: 26px;
-    margin-right: 10px;
-    border-radius: 13px;
-    background: linear-gradient(135deg, #6366F1 0%, #06B6D4 100%);
-    color: #FFFFFF;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .account-title {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    white-space: nowrap;
-    overflow: hidden;
-  }
-  .account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13.5px; font-weight: 500; color: var(--text-primary); }
-  .nested .account-row { margin: 0 3px 0 11px; width: calc(100% - 14px); padding: 4px 10px; min-height: 34px; }
-  .nested .account-name { font-size: 12.5px; }
-  .active-badge { flex: none; margin-left: auto; padding: 2px 5px; border-radius: 5px; font-size: 11px; font-weight: 600; color: var(--active-fg); background: var(--active-bg); }
-  .mini-fill.fill-active { background: var(--fill-active); }
-  .active-heading { display: flex; justify-content: space-between; margin: 7px 16px 0; font-size: 12px; color: var(--text-muted); }
-  .idle { margin: 2px 16px 12px; font-size: 11.5px; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .badge {
-    flex: 0 0 auto;
-    margin-left: 6px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--fill-danger);
-    color: #FFFFFF;
-    font-size: 10px;
-    line-height: 1.35;
-  }
-  .account-meta {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    margin: 0 10px 0 8px;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .amount { font-size: 12px; color: var(--text-muted); }
-  .mini-track {
-    flex: 0 0 48px;
-    width: 48px;
-    height: 6px;
-    margin-right: 8px;
-    border-radius: 3px;
-    background: var(--track-bg);
-    overflow: hidden;
-  }
-  .mini-fill { display: block; height: 6px; border-radius: 3px; background: var(--fill-good); }
-  .mini-fill.fill-warn { background: var(--fill-warn); }
-  .mini-fill.fill-danger { background: var(--fill-danger); }
-  .pct {
-    flex: 0 0 42px;
-    width: 42px;
-    padding-right: 6px;
-    text-align: right;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--text-primary);
-    font-variant-numeric: tabular-nums;
-  }
-  .chev { flex: 0 0 14px; color: var(--text-muted); }
-
-  .account-detail {
-    margin: 0 12px 8px;
-    padding: 9px 12px;
-    border-radius: 8px;
-    background: var(--detail-bg);
-    border: 1px solid var(--divider);
-  }
-  .kv {
-    display: grid;
-    grid-template-columns: 86px 1fr;
-    column-gap: 6px;
-    margin: 2px 0;
-    font-size: 11.5px;
-    line-height: 1.4;
-  }
-  .kv .k { color: var(--text-muted); }
-  .kv .v {
-    color: var(--text-secondary);
-    word-break: break-word;
-    overflow-wrap: anywhere;
-    user-select: text;
-    -webkit-user-select: text;
-  }
-
-  /* ---------- footer actions ---------- */
-  .action-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-    padding: 10px 14px 10px 16px;
-    border: 0;
-    background: transparent;
-    text-align: left;
-    font-size: 13px;
-    color: var(--text-primary);
-    cursor: pointer;
-    flex: 0 0 auto;
-    transition: background-color 0.12s ease;
-  }
-  .action-row:hover { background: var(--row-hover); }
-  .action-row.bottom { padding-bottom: 12px; }
-  .action-row .chev { margin-left: 8px; }
-
-  /* ---------- config ---------- */
-  .config-body { padding: 10px 16px 14px; }
-  .field-label {
-    display: block;
-    margin: 0 0 4px;
-    font-size: 11.5px;
-    color: var(--text-muted);
-  }
-  .text-input {
-    display: block;
-    width: 100%;
-    margin: 0 0 10px;
-    padding: 6px 8px;
-    font: inherit;
-    font-size: 12px;
-    color: var(--text-primary);
-    background: var(--input-bg);
-    border: 1px solid var(--input-border);
-    border-radius: 6px;
-    outline: none;
-    user-select: text;
-    -webkit-user-select: text;
-    transition: border-color 0.12s ease, box-shadow 0.12s ease;
-  }
-  .text-input::placeholder { color: var(--text-muted); opacity: 0.75; }
-  .text-input:focus {
-    border-color: #6366F1;
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22);
-  }
-  .btn-row { display: flex; align-items: center; margin-top: 2px; }
-  .primary-btn {
-    padding: 6px 14px;
-    border: 0;
-    border-radius: 7px;
-    background: var(--primary-btn-bg);
-    color: var(--primary-btn-fg);
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: opacity 0.12s ease;
-  }
-  .primary-btn:hover:not(:disabled) { opacity: 0.88; }
-  .primary-btn:disabled { opacity: 0.55; cursor: default; }
-  .ghost-btn {
-    margin-left: 8px;
-    padding: 6px 10px;
-    border: 1px solid var(--input-border);
-    border-radius: 7px;
-    background: transparent;
-    color: var(--fill-danger);
-    font-size: 12px;
-    cursor: pointer;
-    transition: background-color 0.12s ease;
-  }
-  .ghost-btn:hover:not(:disabled) { background: var(--row-hover); }
-  .ghost-btn:disabled { opacity: 0.55; cursor: default; }
+  * { box-sizing: border-box }
+  body { margin: 0; overflow: hidden; font: 13px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    color: var(--primary); font-variant-numeric: tabular-nums; user-select: none }
+  body.preview { overflow: auto; padding: 24px; background: var(--input) }
+  .preview #card { box-shadow: 0 5px 20px #0002 }
+  #card { width: 408px; background: var(--card); border: 1px solid var(--edge); border-radius: 12px; overflow: hidden }
+  #card.enter { animation: cardIn 170ms ease-out }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(5px) } }
+  button, input { font: inherit; color: inherit; background: transparent; border: 0; padding: 0 }
+  button { cursor: pointer }
+  button:disabled { opacity: .45; cursor: default }
+  button:enabled:hover { background: var(--hover) }
+  svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round }
+  header, .line, .action-row, #modeRow, .btn-row { display: flex; align-items: center; gap: 8px }
+  header { padding: 13px 16px }
+  header, #hostText { font-weight: 600; font-size: 14px }
+  .badge { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; color: white;
+    background: linear-gradient(135deg,#6366F1,#06B6D4); font: bold 10px/1 "Segoe UI",sans-serif }
+  #updated, .meta, .field-label, .alert { font-size: 11.5px; font-weight: 400; color: var(--muted) }
+  #updated { margin-left: auto }
+  #refreshBtn { width: 26px; height: 26px; border-radius: 6px; color: var(--muted); display: grid; place-items: center }
+  .divider { height: 1px; background: var(--divider) }
+  #home { padding: 14px 16px }
+  .line, .action-row { justify-content: space-between }
+  #modeRow { flex: none; height: 26px; gap: 6px; padding: 0 9px; border-radius: 13px; font-size: 12px;
+    color: var(--secondary); border: 1px solid var(--outline); background: var(--input) }
+  #modeRow:enabled:hover { background: var(--hover) }
+  .metric, .meta { margin-top: 14px }
+  .metric .line { gap: 0; font-weight: 600 }
+  .detail, #hostText, .metric .title, .meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .title { flex-shrink: 0; max-width: 50% }
+  .detail { margin-right: auto; color: var(--muted); font-size: 12px; font-weight: 400 }
+  .percent { margin-left: 8px }
+  .track, .track div { height: 6px; border-radius: 3px; background: var(--track) }
+  .track { margin-top: 6px }
+  .action-row { width: 100%; padding: 10px 16px }
+  .action-row.bottom { padding-bottom: 12px }
+  .chev { color: var(--muted) }
+  .action-row[aria-expanded=true] .chev { transform: rotate(90deg) }
+  .muted-message { padding: 14px 16px; color: var(--muted); font-size: 12.5px }
+  .alert { margin: 8px 12px; padding: 7px 10px; border-radius: 7px; background: var(--input);
+    border: 1px solid var(--warn); color: var(--secondary); overflow-wrap: anywhere }
+  .alert.error, .ghost-btn { color: var(--danger); border: 1px solid var(--danger) }
+  .config-body { padding: 10px 16px 14px }
+  .text-input { display: block; margin: 4px 0 10px; width: 100%; border: 1px solid var(--outline);
+    background: var(--input); border-radius: 6px; padding: 6px 8px; font-size: 12px }
+  .btn-row button { padding: 6px 10px; border-radius: 7px; font-size: 12px }
+  .btn-row { min-height: 30px }
+  .btn-row .primary-btn { background: var(--btn); color: var(--fg) }
+  .btn-row .primary-btn:enabled:hover { background: var(--btn); opacity: .88 }
 </style>
 </head>
 <body>
-<div id="card" role="dialog" aria-label="WB2API 使用量">
-  <div class="header">
-    <div class="header-left">
-      <span class="title">使用量</span>
-      <svg class="host-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3,4 H13 V10 H3 Z M1,11.5 H15" />
-      </svg>
-      <span class="host-text" id="hostText">wb2api</span>
-      <span class="countdown" id="countdown"></span>
-    </div>
-    <div class="header-right">
-      <button class="icon-btn" id="refreshBtn" type="button" title="刷新额度" aria-label="刷新额度">
-        <svg id="refreshIcon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12.5,7 A4.5,4.5 0 1,1 11.2,3.8 M12.5,2.5 V5.2 H9.8" />
-        </svg>
-      </button>
-      <button class="icon-btn" id="settingsBtn" type="button" title="管理接口与 Token" aria-label="管理接口与 Token">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2,4.5 H14 M2,8 H14 M2,11.5 H14 M5,3 V6 M10.5,6.5 V9.5 M7,10 V13" />
-        </svg>
+<div id="card">
+  <header>
+    <span class="badge">WB</span>WB2API
+    <span id="updated"></span>
+    <button id="refreshBtn" type="button" aria-label="刷新额度">
+      <svg viewBox="0 0 16 16" width="16" height="16"><path d="M14 8a6 6 0 1 1-2-4.5L14 5 M14 1v4h-4"/></svg>
+    </button>
+  </header>
+  <div class="divider"></div>
+  <div id="home" hidden>
+    <div class="line">
+      <span id="hostText"></span>
+      <button id="modeRow" type="button" title="切换剩余或已用额度">
+        <span id="modeLabel"></span>
+        <svg viewBox="0 0 14 14" width="14" height="14"><path d="M1 5l3-3 3 3 M4 2v10 M7 9l3 3 3-3 M10 12V2"/></svg>
       </button>
     </div>
+    <div id="metrics"></div>
+    <div class="line meta"><span id="countdown"></span><span id="activity"></span></div>
   </div>
-
+  <div id="content"></div>
   <div class="divider"></div>
-  <div class="content" id="content"></div>
-  <div class="divider"></div>
-
-  <button class="action-row" id="modeRow" type="button">
-    <span id="modeLabel">当前显示：剩余 %（点此切换为已用 %）</span>
-    <svg class="chev" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M6,4 L10,8 L6,12" />
-    </svg>
-  </button>
 
   <button class="action-row bottom" id="configRow" type="button">
     <span id="configLabel">管理接口与 Token...</span>
@@ -466,8 +154,8 @@
   var hostText = document.getElementById('hostText')
   var countdown = document.getElementById('countdown')
   var refreshBtn = document.getElementById('refreshBtn')
-  var refreshIcon = document.getElementById('refreshIcon')
-  var settingsBtn = document.getElementById('settingsBtn')
+  var updated = document.getElementById('updated')
+  var home = document.getElementById('home')
   var content = document.getElementById('content')
   var modeRow = document.getElementById('modeRow')
   var modeLabel = document.getElementById('modeLabel')
@@ -481,9 +169,6 @@
   var clearBtn = document.getElementById('clearBtn')
 
   var state = null
-  var poolExpanded = false
-  var expandedPoolAccountId = null
-  var expandedAccountId = null
   var configOpen = false
   var inlineNotice = null
   var inlineNoticeIsError = false
@@ -516,10 +201,6 @@
     return Math.round(num(value)).toLocaleString('en-US')
   }
 
-  function fmtPercent(value) {
-    return num(value).toFixed(1)
-  }
-
   function countdownText() {
     if (!state || !state.hasToken) return ''
     var nextMs = num(state.nextRefreshAt)
@@ -528,168 +209,98 @@
     if (remSec <= 0) return '即将刷新'
     var mins = Math.floor(remSec / 60)
     var secs = remSec % 60
-    if (mins > 0) return mins + '分 ' + String(secs).padStart(2, '0') + '秒后刷新'
-    return secs + '秒后刷新'
+    return '下次刷新 ' + (mins ? mins + '分 ' + String(secs).padStart(2, '0') : secs) + '秒后'
   }
 
-  function svgChevron(expanded) {
-    var d = expanded ? 'M4,6 L8,10 L12,6' : 'M6,4 L10,8 L6,12'
-    return '<svg class="chev" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '" /></svg>'
-  }
-
-  // ---------------------------------------------------------------- rendering
-  function kvLine(label, value) {
-    return '<div class="kv"><span class="k">' + escapeHTML(label) + '</span><span class="v">' + escapeHTML(value) + '</span></div>'
-  }
-
-  function relativeTime(ms) {
-    var seconds = Math.max(0, Math.floor((Date.now() - ms) / 1000))
-    if (seconds < 60) return seconds + ' 秒前'
-    if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟前'
-    if (seconds < 86400) return Math.floor(seconds / 3600) + ' 小时前'
-    return Math.floor(seconds / 86400) + ' 天前'
-  }
-
-  function expiry(a) {
-    return a.resetText || (a.resetAt ? new Date(a.resetAt).toLocaleString() : '')
-  }
-
-  function homeHTML(accounts, summary) {
-    if (accounts.length === 1) return accountHTML(accounts[0])
-    var first = accounts.filter(function (a) { return a.resetAt || a.resetText })
-      .sort(function (a, b) { return (a.resetAt || Infinity) - (b.resetAt || Infinity) })[0]
-    var safeSummary = summary || {}
-    var healthyCount = safeSummary.healthyAccounts != null
-      ? num(safeSummary.healthyAccounts)
-      : accounts.filter(function (a) { return a.status === 'healthy' }).length
-    var poolStatus = healthyCount === 0 ? 'error' : (healthyCount < accounts.length ? 'cooldown' : 'healthy')
-    var pool = Object.assign({}, safeSummary, {
-      id: 'pool', name: 'WB2API · 全部账号 (' + accounts.length + ')', totalAccounts: accounts.length,
-      healthyAccounts: healthyCount, status: poolStatus,
-      resetText: first ? first.name + ' · ' + expiry(first) : ''
+  // Only render durations. Free-form reset text can include a private account label.
+  function expiry(accounts) {
+    var minutes = Infinity
+    accounts.forEach(function (a) {
+      var at = num(a.resetAt)
+      if (at > 0) {
+        if (at < 1e12) at *= 1000
+        minutes = Math.min(minutes, Math.max(0, Math.ceil((at - Date.now()) / 60000)))
+        return
+      }
+      var m = /(?:(\d+)\s*天\s*)?(?:(\d+)\s*小时\s*)?(?:(\d+)\s*分(?:钟)?\s*)?(?:后|过期|到期)/.exec(a.resetText || '')
+      if (m && (m[1] || m[2] || m[3])) minutes = Math.min(minutes, num(m[1])*1440 + num(m[2])*60 + num(m[3]))
     })
-    var parts = [accountHTML(pool, 'pool')]
-    if (poolExpanded) accounts.forEach(function (a) { parts.push(accountHTML(a, 'nested')) })
-    var recent = accounts.slice().sort(function (a, b) { return num(b.lastSpentAt) - num(a.lastSpentAt) })
-    var active = recent.filter(function (a) { return a.isSpending === true })
-    if (active.length) {
-      var anyDeducted = active.some(function (a) { return num(a.lastSpentDelta) > 0 })
-      parts.push('<div class="active-heading">' + (anyDeducted ? '正在走积分' : '正在活跃使用') + '<span>近 ' + (num(state.spendingWindowMinutes) || 30) + ' 分钟</span></div>')
-      active.forEach(function (a) { parts.push(accountHTML(a)) })
-    } else {
-      var hint = recent[0].lastSpentAt
-        ? '上次活跃：' + recent[0].name + '（' + relativeTime(recent[0].lastSpentAt) + '）'
-        : '消耗积分后将自动显示在此处'
-      parts.push('<div class="idle">当前暂无正在走积分的账号 · ' + escapeHTML(hint) + '</div>')
-    }
-    return parts.join('')
+    if (!isFinite(minutes)) return ''
+    if (!minutes) return ' · 已过期'
+    var d = Math.floor(minutes / 1440), h = Math.floor(minutes / 60) % 24
+    return ' · ' + (d ? d + '天' + (h ? ' ' + h + '小时' : '') : h ? h + '小时' : minutes + '分钟') + '后过期'
   }
 
-  function accountHTML(acc, scope) {
-    var pool = scope === 'pool'
-    var nested = scope === 'nested'
-    var id = acc && acc.id != null ? String(acc.id) : ''
-    var name = acc && acc.name != null ? String(acc.name) : ''
-    var domain = acc && acc.domain != null ? String(acc.domain) : 'cn'
-    var st = acc && acc.status != null ? String(acc.status) : ''
-    var remaining = num(acc && acc.remaining)
-    var total = num(acc && acc.total)
-    var used = num(acc && acc.used)
-    var remPct = num(acc && acc.remainingPercent)
-    var usedPct = num(acc && acc.usedPercent)
-    var resetText = expiry(acc)
-    var lastError = acc && acc.lastError ? String(acc.lastError) : ''
-    var displayMode = state && state.displayMode === 'used' ? 'used' : 'remaining'
-    var shownPct = displayMode === 'used' ? usedPct : remPct
-    var expanded = pool ? poolExpanded : (nested ? expandedPoolAccountId : expandedAccountId) === id
-    var deduction = acc.lastSpentDelta > 0 ? ' -' + num(acc.lastSpentDelta) : ''
+  function metric(title, detail, percent, color) {
+    var pct = Math.max(0, Math.min(100, num(percent)))
+    return '<div class="metric"><div class="line"><span class="title">' + escapeHTML(title) +
+      '</span><span class="detail">&nbsp;· ' + escapeHTML(detail) +
+      '</span><span class="percent">' + Math.round(pct) + '%</span></div>' +
+      '<div class="track"><div style="width:' + pct + '%;background:var(--' + color + ')"></div></div></div>'
+  }
 
-    var clamped = Math.max(0, Math.min(100, shownPct))
-    var fillClass = acc.isSpending ? 'fill-active' : 'fill-good'
-    if (st === 'disabled' || st === 'error' || remPct <= 10) fillClass = 'fill-danger'
-    else if (st === 'cooldown' || remPct <= 20) fillClass = 'fill-warn'
-    var fillWidth = clamped > 0 ? Math.max(4, 48 * clamped / 100) : 0
-
-    var badge = ''
-    if (st && st !== 'healthy') {
-      var badgeLabel = pool
-        ? (num(acc.healthyAccounts) + '/' + acc.totalAccounts + '正常')
-        : (st === 'cooldown' ? '冷却' : '异常')
-      var badgeStyle = st === 'cooldown' ? ' style="background:var(--fill-warn)"' : ''
-      badge = '<span class="badge"' + badgeStyle + '>' + escapeHTML(badgeLabel) + '</span>'
+  function renderMetrics(accounts, summary) {
+    var used = state.displayMode === 'used'
+    function quota(title, q, members) {
+      var detail = (used ? '已用 ' + fmtNumber(q.used) : '剩 ' + fmtNumber(q.remaining)) + ' / ' + fmtNumber(q.total)
+      var color = q.remainingPercent <= 10 ? 'danger' : q.remainingPercent <= (state.warningThresholdPercent || 20) ? 'warn' : 'good'
+      return metric(title, detail + expiry(members), used ? q.usedPercent : q.remainingPercent, color)
     }
 
-    var shownName = name || domain
-    var html = []
-    html.push('<div class="account' + (nested ? ' nested' : '') + '">')
-    html.push(
-      '<button class="account-row' + (expanded ? ' expanded' : '') + '" type="button" data-scope="' + (scope || 'home') + '" data-account-id="' + escapeHTML(id) + '">' +
-        (nested ? '' : '<span class="emblem">WB</span>') +
-        '<span class="account-title">' +
-          '<span class="account-name">' + escapeHTML(shownName) + '</span>' +
-          (nested && domain ? '<span class="account-sub"> · ' + escapeHTML(domain) + '</span>' : '') +
-          (acc.isSpending ? '<span class="active-badge">' + (acc.lastSpentDelta > 0 ? ('走分中' + deduction) : '活跃中') + '</span>' : '') +
-          badge +
-        '</span>' +
-        '<span class="account-meta">' +
-          '<span class="amount">' + fmtNumber(remaining) + '/' + fmtNumber(total) + '</span>' +
-        '</span>' +
-        '<span class="mini-track"><span class="mini-fill ' + fillClass + '" style="width:' + fillWidth.toFixed(1) + 'px"></span></span>' +
-        '<span class="pct">' + Math.round(shownPct) + '%</span>' +
-        svgChevron(expanded) +
-      '</button>'
-    )
-
-    if (expanded) {
-      var lines = []
-      if (pool) lines.push(kvLine('健康账号', num(acc.healthyAccounts) + ' / ' + acc.totalAccounts))
-      else lines.push(kvLine('账号', name + ' (' + id + ') · ' + domain))
-      lines.push(kvLine('剩余 / 总积分', fmtNumber(remaining) + ' / ' + fmtNumber(total) + '（剩余 ' + fmtPercent(remPct) + '%）'))
-      lines.push(kvLine('已用积分', fmtNumber(used) + '（已用 ' + fmtPercent(usedPct) + '%）'))
-      if (!pool && (acc.lastSpentAt || deduction)) {
-        lines.push(kvLine(acc.lastSpentDelta > 0 ? '最近走分' : '最近活跃', ((acc.lastSpentAt ? relativeTime(acc.lastSpentAt) : '') + deduction).trim()))
-      }
-      if (resetText) lines.push(kvLine('最近过期', resetText))
-      var refreshText = countdownText()
-      if (refreshText) lines.push(kvLine('下次自动刷新', refreshText))
-      if (acc && typeof acc.checkinToday === 'boolean') {
-        lines.push(kvLine('今日签到', acc.checkinToday ? '已签到' : '尚未签到（按定时计划执行）'))
-      }
-      if (acc && typeof acc.keepaliveEnabled === 'boolean') {
-        lines.push(kvLine('Token 保活', acc.keepaliveEnabled ? '已开启' : '未开启'))
-      }
-      if (lastError) lines.push(kvLine('异常信息', lastError))
-      html.push('<div class="account-detail">' + lines.join('') + '</div>')
+    var groups = new Map()
+    accounts.forEach(function (a) {
+      var domain = (a.domain || '').trim().toLowerCase()
+      if (!domain) return
+      if (!groups.has(domain)) groups.set(domain, [])
+      groups.get(domain).push(a)
+    })
+    var html = quota('全部额度', summary, groups.size > 1 ? [] : accounts)
+    if (groups.size > 1) {
+      var titles = new Map([['cn', '国内区 · CN'], ['global', '国际区 · Global'], ['intl', '国际区 · INTL']])
+      var rank = d => d === 'cn' ? 0 : d === 'global' || d === 'intl' ? 1 : 2
+      Array.from(groups.keys()).sort((a,b) => rank(a) - rank(b) || a.localeCompare(b)).forEach(function (domain) {
+        var members = groups.get(domain)
+        var sum = key => members.reduce((n, a) => n + num(a[key]), 0)
+        var total = sum('total'), remaining = sum('remaining'), spent = sum('used')
+        html += quota(titles.get(domain) || domain.toUpperCase(), {
+          total: total, remaining: remaining, used: spent,
+          remainingPercent: total ? remaining * 100 / total : 0, usedPercent: total ? spent * 100 / total : 0
+        }, members)
+      })
     }
-
-    html.push('</div>')
-    return html.join('')
+    var total = summary.totalAccounts, healthy = summary.healthyAccounts
+    if (total > 0) {
+      var cooldown = accounts.filter(a => a.status === 'cooldown').length
+      var bad = accounts.filter(a => a.status === 'disabled' || a.status === 'error').length
+      var keep = accounts.filter(a => typeof a.keepaliveEnabled === 'boolean')
+      var detail = healthy + ' / ' + total + ' 正常'
+      if (cooldown) detail += ' · ' + cooldown + ' 冷却'
+      if (bad) detail += ' · ' + bad + ' 异常'
+      if (keep.length && keep.every(a => a.keepaliveEnabled)) detail += ' · 保活已开启'
+      html += metric('号池健康', detail, healthy * 100 / total, healthy === total ? 'good' : healthy ? 'warn' : 'danger')
+    }
+    var known = accounts.filter(a => typeof a.checkinToday === 'boolean')
+    if (known.length) {
+      var checked = known.filter(a => a.checkinToday).length
+      html += metric('今日签到', '已签到 ' + checked + ' / ' + known.length, checked * 100 / known.length, checked ? 'good' : 'warn')
+    }
+    document.getElementById('metrics').innerHTML = html
+    var deducted = accounts.filter(a => a.isSpending && a.lastSpentDelta > 0).length
+    document.getElementById('activity').textContent = summary.spendingAccounts > 0
+      ? '近 ' + (state.spendingWindowMinutes || 30) + ' 分钟 ' + (deducted ? deducted + ' 路走分' : summary.spendingAccounts + ' 路活跃')
+      : '当前空闲'
   }
 
   function renderContent() {
     var parts = []
-    if (!state) {
+    home.hidden = !state || state.status === 'unconfigured' || !state.snapshot
+    if (!state || (state.status === 'loading' && !state.snapshot)) {
       parts.push('<div class="muted-message">正在加载 WB2API 额度...</div>')
     } else {
       var snap = state.snapshot
       var errMsg = state.error ? String(state.error) : ''
-      if (snap) {
-        var accounts = Array.isArray(snap.accounts) ? snap.accounts : []
-        if (accounts.length > 0) {
-          parts.push(homeHTML(accounts, snap.summary))
-        } else if (snap.summary) {
-          parts.push(accountHTML({
-            id: 'pool',
-            name: '号池汇总',
-            domain: 'cn',
-            status: 'healthy',
-            remaining: snap.summary.remaining,
-            total: snap.summary.total,
-            used: snap.summary.used,
-            remainingPercent: snap.summary.remainingPercent,
-            usedPercent: snap.summary.usedPercent
-          }))
-        }
+      if (!home.hidden) {
+        renderMetrics(snap.accounts || [], snap.summary)
         if (errMsg) {
           parts.push('<div class="alert">' + escapeHTML('最近刷新失败（显示缓存）：' + errMsg) + '</div>')
         }
@@ -715,22 +326,20 @@
 
   function render() {
     var snap = state && state.snapshot ? state.snapshot : null
-    hostText.textContent = (snap && snap.source) ? String(snap.source) : 'wb2api'
+    hostText.textContent = snap && snap.source || 'WB2API 号池'
     hostText.title = hostText.textContent
 
     var hasToken = !!(state && state.hasToken)
     refreshBtn.disabled = !hasToken || busy
     refreshBtn.title = busy ? '刷新中...' : '刷新额度'
-    refreshIcon.classList.toggle('spinning', busy)
+    modeRow.disabled = busy
 
     renderContent()
 
     var displayMode = state && state.displayMode === 'used' ? 'used' : 'remaining'
-    modeLabel.textContent = displayMode === 'used'
-      ? '当前显示：已用 %（点此切换为剩余 %）'
-      : '当前显示：剩余 %（点此切换为已用 %）'
-
-    configLabel.textContent = configOpen ? '收起连接与密钥配置' : '管理接口与 Token...'
+    modeLabel.textContent = displayMode === 'used' ? '已用' : '剩余'
+    configRow.setAttribute('aria-expanded', String(configOpen))
+    configLabel.textContent = configOpen ? '收起接口与 Token 配置' : '管理接口与 Token...'
     configRow.classList.toggle('bottom', !configOpen)
     configSection.hidden = !configOpen
 
@@ -748,6 +357,11 @@
   }
 
   function updateCountdown() {
+    var snap = state && state.snapshot
+    var mins = snap ? Math.floor((Date.now() - snap.fetchedAt) / 60000) : 0
+    var stamp = home.hidden ? '' : busy ? '刷新中...' : mins < 1 ? '刚刚更新'
+      : '更新于 ' + (mins < 60 ? mins + ' 分钟前' : Math.floor(mins / 60) + ' 小时前')
+    if (updated.textContent !== stamp) updated.textContent = stamp
     var text = countdownText()
     if (countdown.textContent !== text) countdown.textContent = text
   }
@@ -793,14 +407,10 @@
   function applyState(next) {
     if (!next || typeof next !== 'object') return
     state = next
+    syncTheme()
     inlineNotice = null
     inlineNoticeIsError = false
-    if (state.status === 'unconfigured' && !state.hasToken) configOpen = true
-    if (expandedAccountId) {
-      var accounts = state.snapshot && Array.isArray(state.snapshot.accounts) ? state.snapshot.accounts : []
-      var stillThere = accounts.some(function (a) { return a && String(a.id) === expandedAccountId })
-      if (!stillThere && expandedAccountId !== 'pool') expandedAccountId = null
-    }
+    if (state.status === 'unconfigured') configOpen = true
     render()
   }
 
@@ -913,10 +523,6 @@
 
   // ---------------------------------------------------------------- events
   refreshBtn.addEventListener('click', refresh)
-  settingsBtn.addEventListener('click', function () {
-    configOpen = !configOpen
-    render()
-  })
   configRow.addEventListener('click', function () {
     configOpen = !configOpen
     render()
@@ -924,19 +530,6 @@
   modeRow.addEventListener('click', toggleMode)
   saveBtn.addEventListener('click', saveConfig)
   clearBtn.addEventListener('click', clearToken)
-  content.addEventListener('click', function (ev) {
-    var node = ev.target
-    while (node && node !== content && !(node.getAttribute && node.getAttribute('data-account-id'))) {
-      node = node.parentNode
-    }
-    if (!node || node === content) return
-    var id = node.getAttribute('data-account-id') || ''
-    var scope = node.getAttribute('data-scope')
-    if (scope === 'pool') poolExpanded = !poolExpanded
-    else if (scope === 'nested') expandedPoolAccountId = expandedPoolAccountId === id ? null : id
-    else expandedAccountId = expandedAccountId === id ? null : id
-    render()
-  })
   endpointInput.addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') saveConfig()
   })
@@ -953,9 +546,9 @@
 
   // ---------------------------------------------------------------- preview (opened directly in a browser)
   var previewDisplayMode = 'remaining'
-  function buildPreviewState() {
+  function buildPreviewState(configured) {
     var now = Date.now()
-    if (params.get('unconfigured') === '1') {
+    if (!configured && params.get('unconfigured') === '1') {
       return {
         status: 'unconfigured', endpointUrl: '', hasToken: false, displayMode: 'remaining',
         popupTheme: 'orca', refreshIntervalSec: 120, warningThresholdPercent: 20,
@@ -964,7 +557,7 @@
     }
     return {
       status: 'ready',
-      endpointUrl: 'https://39.101.180.252/_auth/wb2api-usage',
+      endpointUrl: 'https://aniubis.dns.army/wb2api-usage',
       hasToken: true,
       displayMode: previewDisplayMode,
       spendingWindowMinutes: 30,
@@ -974,25 +567,22 @@
       snapshot: {
         ok: true,
         fetchedAt: now,
-        source: '39.101.180.252',
-        summary: { totalAccounts: 6, healthyAccounts: 5, spendingAccounts: 1, remaining: 19400, total: 30000, used: 10600, remainingPercent: 64.7, usedPercent: 35.3 },
-        accounts: ['Ind', 'Studio', 'Luna', 'Atlas', 'Design', 'Backup'].map(function (name, i) {
-          var remaining = [3400, 2680, 4320, 3900, 1800, 3300][i]
+        source: 'aniubis.dns.army',
+        summary: { totalAccounts: 7, healthyAccounts: 6, spendingAccounts: 1, remaining: 7144, total: 9696, used: 2552, remainingPercent: 73.68, usedPercent: 26.32 },
+        accounts: [1110, 920, 1114, 800, 900, 1100, 1200].map(function (remaining, i) {
+          var total = i < 3 ? 1232 : 1500
           return {
-            id: 'acc0000' + (i + 1), name: name, domain: i % 2 ? 'intl' : 'cn',
-            status: i === 1 ? 'cooldown' : 'healthy', enabled: true,
-            remaining: remaining, total: 5000, used: 5000 - remaining,
-            remainingPercent: remaining / 50, usedPercent: (5000 - remaining) / 50,
-            resetText: (i + 2) + '天后部分积分过期', resetAt: now + (i + 2) * 86400000,
-            checkinToday: i !== 1, checkinStreak: 14 - i, keepaliveEnabled: true,
-            lastError: i === 1 ? '冷却中，剩余 12 分钟' : null,
-            isSpending: i === 0, lastSpentAt: i === 0 ? now - 120000 : null, lastSpentDelta: i === 0 ? 18 : null
+            domain: i < 3 ? 'cn' : 'global', status: i === 1 ? 'cooldown' : 'healthy',
+            remaining: remaining, total: total, used: total - remaining,
+            resetAt: now + (5 + i) * 86400000 + 19 * 3600000,
+            checkinToday: i !== 1, keepaliveEnabled: true,
+            isSpending: i === 0, lastSpentDelta: i === 0 ? 18 : null
           }
         })
       },
       error: null,
       lastAttemptAt: now,
-      nextRefreshAt: now + 96000
+      nextRefreshAt: now + 102000
     }
   }
 
@@ -1004,9 +594,11 @@
     if (pathname === '/refresh') {
       previewState.nextRefreshAt = Date.now() + 120000
       previewState.lastAttemptAt = Date.now()
+      if (previewState.snapshot) previewState.snapshot.fetchedAt = Date.now()
       return Promise.resolve(previewState)
     }
     if (pathname === '/save-config') {
+      if (!previewState.snapshot) previewState = buildPreviewState(true)
       previewState.endpointUrl = (body && body.endpointUrl) || ''
       if (body && body.token) previewState.hasToken = true
       previewState.status = previewState.hasToken ? 'ready' : 'unconfigured'
@@ -1015,6 +607,7 @@
     if (pathname === '/clear-token') {
       previewState.hasToken = false
       previewState.status = 'unconfigured'
+      previewState.snapshot = null
       previewState.nextRefreshAt = null
       return Promise.resolve(previewState)
     }
@@ -1023,14 +616,20 @@
   }
 
   // ---------------------------------------------------------------- boot
+  var system = window.matchMedia('(prefers-color-scheme: dark)')
+  function syncTheme() {
+    var theme = PREVIEW ? params.get('theme') : (state && state.popupTheme) || BOOT.theme
+    document.documentElement.setAttribute('data-theme', theme === 'light' || theme === 'dark' ? theme : system.matches ? 'dark' : 'light')
+  }
+
   function boot() {
+    syncTheme()
+    system.addListener(syncTheme)
+    if (window.ResizeObserver) new ResizeObserver(reportSize).observe(card)
     if (PREVIEW) {
-      var theme = params.get('theme')
-      if (theme === 'light' || theme === 'dark') document.documentElement.setAttribute('data-theme', theme)
+      document.body.classList.add('preview')
       previewState = buildPreviewState()
       if (params.get('config') === '1') configOpen = true
-      poolExpanded = params.get('pool') === '1'
-      if (params.get('expanded') === '1') expandedAccountId = 'acc00001'
       if (previewState.status === 'unconfigured') configOpen = true
       state = previewState
       render()

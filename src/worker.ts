@@ -34,7 +34,7 @@ const DEFAULT_WARNING_THRESHOLD = 20
 const FETCH_TIMEOUT_MS = 10_000
 const STATUS_BAR_TOOLTIP_MAX = 250
 const POPUP_EVENT_LOG_LIMIT = 64
-const POPUP_WIDTH_DEFAULT = 428
+const POPUP_WIDTH_DEFAULT = 408
 const POPUP_HEIGHT_DEFAULT = 240
 const POPUP_WIDTH_MIN = 320
 const POPUP_WIDTH_MAX = 640
@@ -184,8 +184,7 @@ export function normalizeUsagePayload(
   }
   const obj = raw as Record<string, unknown>
   if (obj.ok === false) {
-    const errMsg = asOptionalString(obj.error) ?? '服务端返回失败状态'
-    throw new Error(errMsg)
+    throw new Error('服务端返回失败状态')
   }
 
   const rawAccounts = Array.isArray(obj.accounts) ? obj.accounts : []
@@ -226,7 +225,7 @@ export function normalizeUsagePayload(
     return {
       id: asOptionalString(rec.id) ?? `account-${idx + 1}`,
       name: asOptionalString(rec.name ?? rec.label ?? rec.email) ?? `账号 ${idx + 1}`,
-      domain: asOptionalString(rec.domain ?? rec.region) ?? 'cn',
+      domain: (asOptionalString(rec.domain ?? rec.region) ?? '').trim().toLowerCase(),
       status,
       enabled,
       remaining,
@@ -290,7 +289,7 @@ export function normalizeUsagePayload(
   return {
     ok: true,
     fetchedAt,
-    source: asOptionalString(obj.source) ?? fallbackSource,
+    source: hostFromUrl(asOptionalString(obj.source) ?? fallbackSource),
     summary: {
       spendingAccounts: asNumber(rawSummary?.spendingAccounts ?? rawSummary?.spending_accounts,
         accounts.filter(a => a.isSpending).length),
@@ -359,9 +358,9 @@ async function readActivity(orca: OrcaWorkerApi): Promise<Activity> {
 
 function hostFromUrl(url: string): string {
   try {
-    return new URL(url).host
+    return new URL(url.includes('://') ? url : 'https://' + url).host || 'WB2API 号池'
   } catch {
-    return url || 'wb2api'
+    return 'WB2API 号池'
   }
 }
 
@@ -369,24 +368,32 @@ function formatNumber(n: number): string {
   return Math.round(n).toLocaleString('en-US')
 }
 
-function formatClock(ms: number): string {
-  const d = new Date(ms)
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  const ss = String(d.getSeconds()).padStart(2, '0')
-  return `${hh}:${mm}:${ss}`
+export function usageTooltip(snap: Wb2ApiUsageSnapshot, mode: DisplayMode): string {
+  const groups = new Map<string, { remaining: number, used: number, total: number }>()
+  for (const account of snap.accounts) {
+    if (!account.domain) continue
+    const group = groups.get(account.domain) ?? { remaining: 0, used: 0, total: 0 }
+    group.remaining += account.remaining
+    group.used += account.used
+    group.total += account.total
+    groups.set(account.domain, group)
+  }
+  const quota = (q: { remaining: number, used: number, total: number }) =>
+    `${mode === 'used' ? '已用' : '剩'} ${formatNumber(q[mode])} / ${formatNumber(q.total)}`
+  const rank = (d: string) => d === 'cn' ? 0 : d === 'global' || d === 'intl' ? 1 : 2
+  const titles = new Map([['cn', '国内区 · CN'], ['global', '国际区 · Global'], ['intl', '国际区 · INTL']])
+  const lines = [`WB2API · ${snap.source}`, `全部额度 · ${quota(snap.summary)}`]
+  if (groups.size > 1) {
+    for (const [domain, group] of [...groups].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))) {
+      lines.push(`${titles.get(domain) ?? domain.toUpperCase()} · ${quota(group)}`)
+    }
+  }
+  const footer = `\n号池健康 · ${snap.summary.healthyAccounts} / ${snap.summary.totalAccounts} 正常\n点击查看用量详情`
+  return truncateTooltip(lines.join('\n'), STATUS_BAR_TOOLTIP_MAX - footer.length) + footer
 }
 
-function formatIntervalShort(sec: number): string {
-  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}分钟`
-  if (sec >= 60) return `${Math.floor(sec / 60)}分${sec % 60}秒`
-  return `${sec}秒`
-}
-
-function truncateTooltip(text: string): string {
-  return text.length <= STATUS_BAR_TOOLTIP_MAX
-    ? text
-    : `${text.slice(0, STATUS_BAR_TOOLTIP_MAX - 1)}…`
+function truncateTooltip(text: string, limit = STATUS_BAR_TOOLTIP_MAX): string {
+  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`
 }
 
 function buildStatusBarPayload(state: Wb2ApiPluginState): {
@@ -416,7 +423,7 @@ function buildStatusBarPayload(state: Wb2ApiPluginState): {
         text: 'WB2API 离线',
         icon: 'gauge',
         tone: 'danger',
-        tooltip: truncateTooltip(`WB2API 额度获取失败：${state.error ?? '未知错误'}`),
+        tooltip: 'WB2API 额度获取失败，点击查看详情',
         visible: true
       }
     }
@@ -453,33 +460,12 @@ function buildStatusBarPayload(state: Wb2ApiPluginState): {
     tone = 'warning'
   }
 
-  const nextStr = state.nextRefreshAt ? ` · 下次刷新 ${formatClock(state.nextRefreshAt)}` : ''
-  const lines: string[] = [
-    `WB2API${snap.summary.totalAccounts > 1 ? ` · 全部账号 (${snap.summary.totalAccounts})` : ` (${snap.source})`} · 剩 ${formatNumber(snap.summary.remaining)}/${formatNumber(snap.summary.total)} (${snap.summary.remainingPercent.toFixed(1)}%)`
-  ]
-  const active = snap.accounts.filter(a => a.isSpending)
-    .sort((a, b) => (b.lastSpentAt ?? 0) - (a.lastSpentAt ?? 0))
-  if (active.length) {
-    const label = active.some(a => (a.lastSpentDelta ?? 0) > 0) ? '正在走积分：' : '正在活跃使用：'
-    lines.push(label + active.map(a =>
-      `${a.name} [${a.domain}] 剩 ${formatNumber(a.remaining)} (${a.remainingPercent.toFixed(1)}%)`
-    ).join('、'))
-  } else {
-    const first = snap.accounts.filter(a => a.resetAt || a.resetText)
-      .sort((a, b) => (a.resetAt ?? Infinity) - (b.resetAt ?? Infinity))[0]
-    if (first) lines.push(`${first.name} [${first.domain}] · ${first.resetText ?? new Date(first.resetAt!).toLocaleString()}`)
-  }
-  lines.push(`每${formatIntervalShort(state.refreshIntervalSec)}自动刷新${nextStr}`)
-  if (state.error) {
-    lines.push(`刷新失败：${state.error}`)
-  }
-
   return {
     id: STATUS_BAR_ITEM_ID,
     text,
     icon: 'gauge',
     tone,
-    tooltip: truncateTooltip(lines.join('\n')),
+    tooltip: usageTooltip(snap, state.displayMode),
     visible: true
   }
 }
@@ -762,7 +748,9 @@ export default function activate(orca: OrcaWorkerApi): void {
           throw new Error(`接口返回 HTTP ${res.status}`)
         }
 
-        const body: unknown = await res.json()
+        const body: unknown = await res.json().catch(() => {
+          throw new Error('接口返回的 JSON 格式无效')
+        })
         const { snapshot, nextActivity } = applySpendingActivity(
           normalizeUsagePayload(body, hostFromUrl(cfg.endpointUrl)),
           await readActivity(orca), Date.now(), cfg.spendingWindowMinutes * 60000

@@ -39,6 +39,24 @@ test('normalizes snake_case payload from quota endpoint', () => {
   assert.equal(snap.accounts[0]?.checkinStreak, 14)
 })
 
+test('tooltip aggregates by domain without names, activity details or raw expiry text', () => {
+  const accounts = [
+    { domain: 'global', remaining: 10, total: 100 },
+    { domain: ' CN ', remaining: 20, total: 30 },
+    { domain: 'cn', remaining: 50, total: 70 },
+    { domain: '', remaining: 0, total: 0 }
+  ].map(a => ({ ...a, name: 'Private', status: 'healthy', isSpending: true, resetText: 'Private 2天后过期' }))
+  const snap = normalizeUsagePayload({ accounts, source: 'https://demo.example.com/path' }, 'fallback')
+  assert.equal(main.usageTooltip(snap, 'remaining'), [
+    'WB2API · demo.example.com', '全部额度 · 剩 80 / 200',
+    '国内区 · CN · 剩 70 / 100', '国际区 · Global · 剩 10 / 100',
+    '号池健康 · 4 / 4 正常', '点击查看用量详情'
+  ].join('\n'))
+  assert.ok(main.usageTooltip(snap, 'used').includes('国内区 · CN · 已用 30 / 100'))
+  const single = normalizeUsagePayload({ accounts: accounts.slice(1) }, 'fallback')
+  assert.ok(!/Private|国内区/.test(main.usageTooltip(single, 'remaining')))
+})
+
 const now = 1797615863000
 const windowMs = 30 * 60000
 function balance(remaining: number, total = 100) {
