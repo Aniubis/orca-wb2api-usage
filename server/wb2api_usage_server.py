@@ -130,6 +130,30 @@ def _balance(st):
     return remaining, total
 
 
+def _active_model_cooldowns(st, now_ts):
+    """Return [(model, until_ts)] for per-model cooldowns still in effect."""
+    active = {}
+    sources = []
+    mc = st.get("model_cooldowns")
+    if isinstance(mc, dict):
+        for model, entry in mc.items():
+            if isinstance(entry, dict):
+                sources.append((str(model or "").strip(), entry))
+    rl = st.get("rate_limited_models")
+    if isinstance(rl, list):
+        for entry in rl:
+            if isinstance(entry, dict):
+                sources.append((str(entry.get("model") or "").strip(), entry))
+    for model, entry in sources:
+        until_ts = _parse_iso_ts(entry.get("until")) or _parse_iso_ts(entry.get("reset_at"))
+        if not until_ts or until_ts <= now_ts:
+            continue
+        name = model or "未知模型"
+        if name not in active or until_ts > active[name]:
+            active[name] = until_ts
+    return sorted(active.items())
+
+
 def _track_activity(uid, st, remaining, total, now_ms):
     prev_rem, prev_total, prev_daily_day, prev_daily_spent, spent_at, delta = _ACTIVITY.get(
         uid, (remaining, total, None, None, None, None)
@@ -245,7 +269,13 @@ def read_wb2api_usage():
 
         disabled = bool(st.get("disabled", False))
         until_ts = _parse_iso_ts(st.get("until"))
-        in_cooldown = bool(until_ts and until_ts > now_ts)
+        account_until = until_ts if (until_ts and until_ts > now_ts) else None
+        model_cooling = _active_model_cooldowns(st, now_ts)
+        cool_until = account_until
+        for _, model_until in model_cooling:
+            if cool_until is None or model_until > cool_until:
+                cool_until = model_until
+        in_cooldown = cool_until is not None
         dead_fails = int(st.get("session_dead_fails") or 0)
         consec_fails = int(st.get("consecutive_fails") or 0)
 
@@ -255,7 +285,12 @@ def read_wb2api_usage():
             last_error = "账号已禁用，可能需重新登录"
         elif in_cooldown:
             status = "cooldown"
-            last_error = "冷却中，剩余 %s" % _format_duration_zh(until_ts - now_ts)
+            remaining_text = _format_duration_zh(cool_until - now_ts)
+            if model_cooling and account_until is None:
+                models = "、".join(name for name, _ in model_cooling)
+                last_error = "模型冷却中（%s），剩余 %s" % (models, remaining_text)
+            else:
+                last_error = "冷却中，剩余 %s" % remaining_text
         elif dead_fails > 0 or consec_fails >= 3:
             status = "error"
             last_error = "连续失败 %d 次" % max(dead_fails, consec_fails)
@@ -292,6 +327,8 @@ def read_wb2api_usage():
             "domain": domain,
             "status": status,
             "enabled": not disabled,
+            "cooling_models": [name for name, _ in model_cooling],
+            "cooldown_until": int(cool_until * 1000) if cool_until is not None else None,
             "remaining": round(remaining, 2),
             "total": round(total, 2),
             "used": round(used, 2),

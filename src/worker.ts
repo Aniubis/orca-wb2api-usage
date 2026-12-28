@@ -254,6 +254,13 @@ export function normalizeUsagePayload(
   const aggTotal = accounts.reduce((sum, a) => sum + a.total, 0)
   const aggUsed = accounts.reduce((sum, a) => sum + a.used, 0)
   const aggHealthy = accounts.filter((a) => a.status === 'healthy').length
+  // Cooled-down accounts never count as healthy. Whenever the payload carries
+  // per-account status, derive the healthy count locally so a stale server
+  // summary cannot keep cooldown accounts in the health metric.
+  const hasAccountStatus = accounts.some((a) => a.status !== 'unknown')
+  const healthyAccounts = hasAccountStatus
+    ? aggHealthy
+    : Math.max(0, asNumber(rawSummary?.healthyAccounts ?? rawSummary?.healthy_accounts, aggHealthy))
 
   const total = Math.max(0, asNumber(rawSummary?.total, aggTotal))
   const remaining = Math.max(0, asNumber(rawSummary?.remaining, aggRemaining))
@@ -294,10 +301,7 @@ export function normalizeUsagePayload(
       spendingAccounts: asNumber(rawSummary?.spendingAccounts ?? rawSummary?.spending_accounts,
         accounts.filter(a => a.isSpending).length),
       totalAccounts: asNumber(rawSummary?.totalAccounts ?? rawSummary?.total_accounts, accounts.length),
-      healthyAccounts: asNumber(
-        rawSummary?.healthyAccounts ?? rawSummary?.healthy_accounts,
-        aggHealthy
-      ),
+      healthyAccounts,
       remaining,
       total: effectiveTotal,
       used,
@@ -388,7 +392,9 @@ export function usageTooltip(snap: Wb2ApiUsageSnapshot, mode: DisplayMode): stri
       lines.push(`${titles.get(domain) ?? domain.toUpperCase()} · ${quota(group)}`)
     }
   }
-  const footer = `\n号池健康 · ${snap.summary.healthyAccounts} / ${snap.summary.totalAccounts} 正常\n点击查看用量详情`
+  const cooling = snap.accounts.filter((a) => a.status === 'cooldown').length
+  const coolingNote = cooling > 0 ? ` · ${cooling} 冷却` : ''
+  const footer = `\n号池健康 · ${snap.summary.healthyAccounts} / ${snap.summary.totalAccounts} 正常${coolingNote}\n点击查看用量详情`
   return truncateTooltip(lines.join('\n'), STATUS_BAR_TOOLTIP_MAX - footer.length) + footer
 }
 

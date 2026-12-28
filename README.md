@@ -157,6 +157,8 @@ handle /wb2api-usage {
 }
 ```
 
+账号健康判定规则：账号级 `until` 或模型级 `model_cooldowns` / `rate_limited_models` 中任一冷却时间仍在未来时，该账号的 `status` 为 `cooldown`（`last_error` 说明剩余时间与冷却模型），**不计入 `healthy_accounts`**。插件在接口返回账号状态时会按账号状态本地重算健康数，冷却账号不会出现在「号池健康」的正常计数里。
+
 ### 从源码运行测试与校验
 
 ```bash

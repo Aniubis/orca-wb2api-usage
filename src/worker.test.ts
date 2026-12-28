@@ -140,6 +140,32 @@ test('merges server activity flags and respects configured window over server de
   assert.equal(again.snapshot.accounts[0]?.lastSpentDelta, 18)
 })
 
+test('excludes cooled-down accounts from pool health even if summary still counts them', () => {
+  const snap = normalizeUsagePayload({
+    source: 'demo.example.com',
+    summary: { total_accounts: 7, healthy_accounts: 7 },
+    accounts: [
+      { id: 'cn1', domain: 'cn', status: 'healthy', enabled: true, remaining: 100, total: 100 },
+      { id: 'cn2', domain: 'cn', status: 'healthy', enabled: true, remaining: 100, total: 100 },
+      { id: 'cn3', domain: 'cn', status: 'healthy', enabled: true, remaining: 100, total: 100 },
+      { id: 'g1', domain: 'global', status: 'cooldown', enabled: true, remaining: 375, total: 375 },
+      { id: 'g2', domain: 'global', status: 'cooldown', enabled: true, remaining: 375, total: 375 },
+      { id: 'g3', domain: 'global', status: 'cooldown', enabled: true, remaining: 475, total: 475 },
+      { id: 'g4', domain: 'global', status: 'cooldown', enabled: true, remaining: 525, total: 525 }
+    ]
+  }, 'demo.example.com')
+  assert.equal(snap.summary.totalAccounts, 7)
+  assert.equal(snap.summary.healthyAccounts, 3)
+  assert.ok(main.usageTooltip(snap, 'remaining').includes('号池健康 · 3 / 7 正常 · 4 冷却'))
+
+  // Payloads without any per-account status still fall back to the reported summary.
+  const legacy = normalizeUsagePayload({
+    summary: { total_accounts: 2, healthy_accounts: 2 },
+    accounts: [{ id: 'a' }, { id: 'b' }]
+  }, 'test')
+  assert.equal(legacy.summary.healthyAccounts, 2)
+})
+
 test('two refreshes persist activity for only the spending account', async () => {
   const originalFetch = globalThis.fetch
   let remaining = 90
